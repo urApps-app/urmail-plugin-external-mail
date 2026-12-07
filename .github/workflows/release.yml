@@ -1,4 +1,4 @@
-name: Release
+name: Release external-mail
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  release:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -19,33 +19,29 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
 
       - name: Run tests
-        run: go test ./...
+        run: go test -v ./...
 
-      - name: Build WASM plugin
-        run: GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o plugin.wasm .
+      - name: Build WASM
+        run: make build
 
-      - name: Stage plugin bundle
+      - name: Build urmailctl
         run: |
-          mkdir -p dist/stage
-          cp plugin.wasm dist/stage/plugin.wasm
-          cp manifest.json dist/stage/manifest.json
-          cp -R ui dist/stage/ui
-          cp -R i18n dist/stage/i18n
-
-      - name: Install urmailctl
-        run: |
-          go install github.com/urApps-app/urmail/cmd/urmailctl@latest
+          git clone --depth 1 https://github.com/urApps-app/urmail.git /tmp/urmail && (cd /tmp/urmail && go build -o /tmp/urmailctl ./cmd/urmailctl)
 
       - name: Pack and sign .urplug
         env:
-          URMAIL_PLUGIN_SIGNING_KEY: ${{ secrets.URMAIL_PLUGIN_SIGNING_KEY }}
+          URMAIL_OFFICIAL_SIGNING_KEY: ${{ secrets.URMAIL_OFFICIAL_SIGNING_KEY }}
         run: |
-          printf '%s' "$URMAIL_PLUGIN_SIGNING_KEY" > /tmp/signing.key
+          if [ -z "${URMAIL_OFFICIAL_SIGNING_KEY}" ]; then
+            echo "URMAIL_OFFICIAL_SIGNING_KEY secret is not set" >&2
+            exit 1
+          fi
+          printf '%s\n' "${URMAIL_OFFICIAL_SIGNING_KEY}" > /tmp/signing.key
           chmod 600 /tmp/signing.key
-          urmailctl plugin pack --dir dist/stage --out dist/external-mail.urplug --key /tmp/signing.key
+          make pack URMAILCTL=/tmp/urmailctl SIGNING_KEY=/tmp/signing.key
           rm -f /tmp/signing.key
 
       - name: Upload Release Asset
