@@ -802,3 +802,105 @@ func TestGmailBatchFetchMetadataAndFolderCache(t *testing.T) {
 		t.Fatalf("expected refresh=1 to bypass cache (status=%d list=%d batch=%d)", st, listCalls, batchCalls)
 	}
 }
+
+func TestIMAPListFoldersModifiedUTF7AndSpecialUse(t *testing.T) {
+	plat := newMockPlatform()
+	plat.imapHandler = func(req plugingo.IMAPOpRequest) (plugingo.IMAPOpResponse, error) {
+		if req.Op == "list_folders" {
+			return plugingo.IMAPOpResponse{
+				OK: true,
+				Folders: []plugingo.IMAPFolder{
+					{Name: "INBOX", Flags: []string{`\HasNoChildren`}, Total: 50, Unread: 3},
+					{Name: "&UXZO1mWHTvZZOQ-", Flags: []string{`\Noselect`, `\HasChildren`}},
+					{Name: "&UXZO1mWHTvZZOQ-/QQ&kK5O9ouilgU-", Flags: []string{`\HasNoChildren`}, Total: 12, Unread: 1},
+					{Name: "Sent Messages", Flags: []string{`\HasNoChildren`, `\Sent`}, Total: 5},
+					{Name: "Deleted Messages", Flags: []string{`\HasNoChildren`, `\Trash`}, Total: 2},
+				},
+			}, nil
+		}
+		return plugingo.IMAPOpResponse{OK: true}, nil
+	}
+
+	client := NewIMAPSMTPClient(plat, LinkedAccount{
+		Provider: ProviderGenericIMAPSMTP,
+		Email:    "55219241@qq.com",
+		IMAPHost: "imap.qq.com",
+	})
+	folders, err := client.ListFolders(context.Background())
+	if err != nil {
+		t.Fatalf("ListFolders failed: %v", err)
+	}
+	if len(folders) != 4 {
+		t.Fatalf("expected 4 selectable folders (skipping \\Noselect), got %d: %+v", len(folders), folders)
+	}
+	if folders[1].ID != "&UXZO1mWHTvZZOQ-/QQ&kK5O9ouilgU-" {
+		t.Fatalf("expected raw wire ID preserved, got %q", folders[1].ID)
+	}
+	if folders[1].Name != "其他文件夹/QQ邮件订阅" {
+		t.Fatalf("expected decoded Modified UTF-7 name %q, got %q", "其他文件夹/QQ邮件订阅", folders[1].Name)
+	}
+	if folders[2].SpecialUse != `\Sent` || folders[3].SpecialUse != `\Trash` {
+		t.Fatalf("expected SpecialUse \\Sent and \\Trash, got %q and %q", folders[2].SpecialUse, folders[3].SpecialUse)
+	}
+}
+
+func TestParseRawRFC2822DetailCharsetsAndSummaryOverride(t *testing.T) {
+	// "测试主题" in UTF-8 base64 = 5rWL6K+V5Li76aKY
+	// "中文正文" in GBK = \xd6\xd0\xce\xc4\xd5\xfd\xce\xc4
+	raw := strings.Join([]string{
+		"Subject: =?UTF-8?B?5rWL6K+V5Li76aKY?=",
+		"From: =?GBK?B?1qe4trGm?= <alipay@mail.alipay.com>",
+		"To: user@example.com",
+		"Content-Type: text/plain; charset=gbk",
+		"",
+		"\xd6\xd0\xce\xc4\xd5\xfd\xce\xc4",
+	}, "\r\n")
+
+	summary := MessageSummary{
+		ProviderNativeID: "INBOX:99",
+		Subject:          "=?UTF-8?B?5rWL6K+V5Li76aKY?=",
+		From:             []Address{{Email: "=?GBK?B?1qe4trGm?= <alipay@mail.alipay.com>"}},
+	}
+	detail := parseRawRFC2822Detail([]byte(raw), summary)
+	if detail.Subject != "测试主题" {
+		t.Fatalf("expected decoded subject, got %q", detail.Subject)
+	}
+	if len(detail.From) != 1 || detail.From[0].Name != "支付宝" || detail.From[0].Email != "alipay@mail.alipay.com" {
+		t.Fatalf("expected decoded from, got %+v", detail.From)
+	}
+	if detail.TextBody != "中文正文" {
+		t.Fatalf("expected decoded GBK body, got %q", detail.TextBody)
+	}
+}
+
+func TestStoreAndSyncNormalizesLegacyCachedEntries(t *testing.T) {
+	plat := newMockPlatform()
+	store := NewStoreAndSync(plat, nil)
+	ctx := context.Background()
+
+	// Seed legacy undecoded indexed messages.
+	legacyMsgs, _ := json.Marshal([]MessageSummary{
+		{
+			ProviderNativeID: "INBOX:1",
+			Subject:          "=?UTF-8?B?5rWL6K+V5Li76aKY?=",
+			From:             []Address{{Name: "=?GBK?B?1qe4trGm?=", Email: "alipay@mail.alipay.com"}},
+			Snippet:          "Hello &amp; World",
+		},
+	})
+	_ = plat.KVPut(ctx, indexKVKey("acc1", "INBOX"), legacyMsgs, 0)
+
+	loaded := store.loadIndexedMessages(ctx, "acc1", "INBOX")
+	if len(loaded) != 1 || loaded[0].Subject != "测试主题" || loaded[0].From[0].Name != "支付宝" || loaded[0].Snippet != "Hello & World" {
+		t.Fatalf("expected normalized cached messages, got %+v", loaded)
+	}
+
+	// Seed legacy undecoded folders cache.
+	legacyFolders, _ := json.Marshal([]Folder{
+		{ID: "&UXZO1mWHTvZZOQ-", Name: "&UXZO1mWHTvZZOQ-", Flags: []string{`\Sent`}},
+	})
+	_ = plat.KVPut(ctx, foldersListKVKey("acc1"), legacyFolders, 180)
+	folders, ok := store.GetCachedFolders(ctx, "acc1")
+	if !ok || len(folders) != 1 || folders[0].Name != "其他文件夹" || folders[0].SpecialUse != `\Sent` {
+		t.Fatalf("expected normalized cached folders, got %+v (ok=%v)", folders, ok)
+	}
+}

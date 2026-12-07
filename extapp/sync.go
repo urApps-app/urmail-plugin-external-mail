@@ -9,6 +9,7 @@ import (
 	"html"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -78,6 +79,14 @@ func (s *StoreAndSync) GetCachedFolders(ctx context.Context, accountID string) (
 	if err := json.Unmarshal(raw, &folders); err != nil {
 		return nil, false
 	}
+	for i := range folders {
+		if strings.Contains(folders[i].Name, "&") {
+			folders[i].Name = decodeIMAPModifiedUTF7(folders[i].Name)
+		}
+		if folders[i].SpecialUse == "" {
+			folders[i].SpecialUse = extractIMAPSpecialUse(folders[i].Flags)
+		}
+	}
 	return folders, true
 }
 
@@ -100,9 +109,7 @@ func (s *StoreAndSync) GetCachedFolderPage(ctx context.Context, accountID, folde
 		return nil, "", 0, false
 	}
 	for i := range page.Messages {
-		if page.Messages[i].Snippet != "" {
-			page.Messages[i].Snippet = html.UnescapeString(page.Messages[i].Snippet)
-		}
+		normalizeMessageSummary(&page.Messages[i])
 	}
 	return page.Messages, page.NextCursor, page.Total, true
 }
@@ -238,6 +245,7 @@ func (s *StoreAndSync) GetCachedBody(ctx context.Context, accountID, nativeID st
 	if err := json.Unmarshal(raw, &detail); err != nil {
 		return nil, false
 	}
+	normalizeMessageSummary(&detail.MessageSummary)
 	return &detail, true
 }
 
@@ -538,11 +546,23 @@ func (s *StoreAndSync) loadIndexedMessages(ctx context.Context, accountID, folde
 	var out []MessageSummary
 	_ = json.Unmarshal(raw, &out)
 	for i := range out {
-		if out[i].Snippet != "" {
-			out[i].Snippet = html.UnescapeString(out[i].Snippet)
-		}
+		normalizeMessageSummary(&out[i])
 	}
 	return out
+}
+
+func normalizeMessageSummary(m *MessageSummary) {
+	if m == nil {
+		return
+	}
+	if m.Snippet != "" {
+		m.Snippet = html.UnescapeString(m.Snippet)
+	}
+	if strings.Contains(m.Subject, "=?") || !utf8.ValidString(m.Subject) {
+		m.Subject = decodeMIMEWord(m.Subject)
+	}
+	normalizeAddressSlice(m.From)
+	normalizeAddressSlice(m.To)
 }
 
 func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synced, failed, skipped int) {

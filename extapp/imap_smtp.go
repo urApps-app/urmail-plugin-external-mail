@@ -54,10 +54,14 @@ func (c *IMAPSMTPClient) ListFolders(ctx context.Context) ([]Folder, error) {
 	}
 	out := make([]Folder, 0, len(resp.Folders))
 	for _, f := range resp.Folders {
+		if hasIMAPFlag(f.Flags, `\Noselect`) {
+			continue
+		}
 		out = append(out, Folder{
 			ID:          f.Name,
-			Name:        f.Name,
+			Name:        decodeIMAPModifiedUTF7(f.Name),
 			Delimiter:   f.Delimiter,
+			SpecialUse:  extractIMAPSpecialUse(f.Flags),
 			Flags:       f.Flags,
 			TotalCount:  f.Total,
 			UnreadCount: f.Unread,
@@ -65,6 +69,39 @@ func (c *IMAPSMTPClient) ListFolders(ctx context.Context) ([]Folder, error) {
 		})
 	}
 	return out, nil
+}
+
+func hasIMAPFlag(flags []string, target string) bool {
+	for _, f := range flags {
+		if strings.EqualFold(strings.TrimSpace(f), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractIMAPSpecialUse(flags []string) string {
+	for _, f := range flags {
+		switch strings.ToLower(strings.TrimSpace(f)) {
+		case `\inbox`:
+			return `\Inbox`
+		case `\sent`:
+			return `\Sent`
+		case `\drafts`:
+			return `\Drafts`
+		case `\trash`:
+			return `\Trash`
+		case `\junk`:
+			return `\Junk`
+		case `\archive`:
+			return `\Archive`
+		case `\flagged`:
+			return `\Flagged`
+		case `\important`:
+			return `\Important`
+		}
+	}
+	return ""
 }
 
 func (c *IMAPSMTPClient) ListMessages(ctx context.Context, folder string, limit, offset int) ([]MessageSummary, int, error) {

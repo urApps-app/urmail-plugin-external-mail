@@ -3,14 +3,20 @@ package extapp
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net/mail"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"golang.org/x/net/html/charset"
 )
 
 func encodeB64(b []byte) string {
@@ -38,21 +44,26 @@ func decodeBase64URL(s string) ([]byte, error) {
 	return base64.URLEncoding.DecodeString(s)
 }
 
+func extWordDecoder() *mime.WordDecoder {
+	return &mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
+}
+
 func parseAddressList(raw string) []Address {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
-	list, err := mail.ParseAddressList(raw)
+	parser := &mail.AddressParser{WordDecoder: extWordDecoder()}
+	list, err := parser.ParseList(raw)
 	if err != nil {
-		if a, err2 := mail.ParseAddress(raw); err2 == nil {
-			return []Address{{Name: a.Name, Email: a.Address}}
+		if a, err2 := parser.Parse(raw); err2 == nil {
+			return []Address{{Name: decodeMIMEWord(a.Name), Email: a.Address}}
 		}
-		return []Address{{Email: raw}}
+		return []Address{{Email: decodeMIMEWord(raw)}}
 	}
 	out := make([]Address, 0, len(list))
 	for _, a := range list {
-		out = append(out, Address{Name: a.Name, Email: a.Address})
+		out = append(out, Address{Name: decodeMIMEWord(a.Name), Email: a.Address})
 	}
 	return out
 }
@@ -136,14 +147,26 @@ func parseRawRFC2822Detail(raw []byte, summary MessageSummary) MessageDetail {
 		return detail
 	}
 	hdr := msg.Header
-	if detail.Subject == "" {
-		detail.Subject = decodeMIMEWord(hdr.Get("Subject"))
+	if detail.Subject == "" || strings.Contains(detail.Subject, "=?") || !utf8.ValidString(detail.Subject) {
+		if rawSubj := hdr.Get("Subject"); rawSubj != "" {
+			detail.Subject = decodeMIMEWord(rawSubj)
+		} else {
+			detail.Subject = decodeMIMEWord(detail.Subject)
+		}
 	}
-	if len(detail.From) == 0 {
-		detail.From = parseAddressList(hdr.Get("From"))
+	if len(detail.From) == 0 || addressesNeedDecode(detail.From) {
+		if rawFrom := hdr.Get("From"); rawFrom != "" {
+			detail.From = parseAddressList(rawFrom)
+		} else {
+			normalizeAddressSlice(detail.From)
+		}
 	}
-	if len(detail.To) == 0 {
-		detail.To = parseAddressList(hdr.Get("To"))
+	if len(detail.To) == 0 || addressesNeedDecode(detail.To) {
+		if rawTo := hdr.Get("To"); rawTo != "" {
+			detail.To = parseAddressList(rawTo)
+		} else {
+			normalizeAddressSlice(detail.To)
+		}
 	}
 	detail.Cc = parseAddressList(hdr.Get("Cc"))
 	detail.Bcc = parseAddressList(hdr.Get("Bcc"))
@@ -167,13 +190,126 @@ func parseRawRFC2822Detail(raw []byte, summary MessageSummary) MessageDetail {
 	return detail
 }
 
+var extEncodedWordRE = regexp.MustCompile(`(?i)=\?[^?\s]+\?[bBqQ]\?[^\s?]*\?=`)
+
 func decodeMIMEWord(s string) string {
-	dec := new(mime.WordDecoder)
+	if s == "" {
+		return ""
+	}
+	dec := extWordDecoder()
 	out, err := dec.DecodeHeader(s)
 	if err != nil {
-		return s
+		out = extEncodedWordRE.ReplaceAllStringFunc(s, func(word string) string {
+			decoded, err := dec.Decode(word)
+			if err != nil {
+				return word
+			}
+			return decoded
+		})
+	}
+	if !utf8.ValidString(out) {
+		if r, err := charset.NewReaderLabel("gb18030", strings.NewReader(out)); err == nil {
+			if decoded, readErr := io.ReadAll(r); readErr == nil && utf8.Valid(decoded) {
+				out = string(decoded)
+			}
+		}
 	}
 	return out
+}
+
+func addressesNeedDecode(addrs []Address) bool {
+	for _, a := range addrs {
+		if strings.Contains(a.Name, "=?") || strings.Contains(a.Email, "=?") || !utf8.ValidString(a.Name) || !utf8.ValidString(a.Email) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeAddressSlice(addrs []Address) {
+	for i := range addrs {
+		if strings.Contains(addrs[i].Name, "=?") || !utf8.ValidString(addrs[i].Name) {
+			addrs[i].Name = decodeMIMEWord(addrs[i].Name)
+		}
+		if strings.Contains(addrs[i].Email, "=?") || !utf8.ValidString(addrs[i].Email) {
+			addrs[i].Email = decodeMIMEWord(addrs[i].Email)
+		}
+	}
+}
+
+// decodeIMAPModifiedUTF7 decodes IMAP4rev1 modified UTF-7 folder names (RFC 3501 Section 5.1.3).
+// On any malformed escape sequence, it returns the original input unchanged.
+func decodeIMAPModifiedUTF7(name string) string {
+	if !strings.Contains(name, "&") {
+		return name
+	}
+	var out strings.Builder
+	rest := name
+	for len(rest) > 0 {
+		idx := strings.IndexByte(rest, '&')
+		if idx < 0 {
+			out.WriteString(rest)
+			break
+		}
+		out.WriteString(rest[:idx])
+		rest = rest[idx+1:]
+		end := strings.IndexByte(rest, '-')
+		if end < 0 {
+			return name
+		}
+		if end == 0 {
+			out.WriteByte('&')
+			rest = rest[1:]
+			continue
+		}
+		raw, err := base64.RawStdEncoding.DecodeString(strings.ReplaceAll(rest[:end], ",", "/"))
+		if err != nil || len(raw)%2 != 0 {
+			return name
+		}
+		units := make([]uint16, len(raw)/2)
+		for i := range units {
+			units[i] = binary.BigEndian.Uint16(raw[i*2:])
+		}
+		for i := 0; i < len(units); i++ {
+			if units[i] >= 0xd800 && units[i] <= 0xdbff {
+				if i+1 >= len(units) || units[i+1] < 0xdc00 || units[i+1] > 0xdfff {
+					return name
+				}
+				i++
+			} else if units[i] >= 0xdc00 && units[i] <= 0xdfff {
+				return name
+			}
+		}
+		out.WriteString(string(utf16.Decode(units)))
+		rest = rest[end+1:]
+	}
+	return out.String()
+}
+
+func decodeTextCharset(raw []byte, contentType string) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if _, params, err := mime.ParseMediaType(contentType); err == nil {
+		if cs := strings.TrimSpace(params["charset"]); cs != "" {
+			lower := strings.ToLower(cs)
+			if lower != "utf-8" && lower != "utf8" && lower != "us-ascii" && lower != "ascii" {
+				if r, err := charset.NewReaderLabel(cs, bytes.NewReader(raw)); err == nil {
+					if decoded, readErr := io.ReadAll(r); readErr == nil && utf8.Valid(decoded) {
+						return string(decoded)
+					}
+				}
+			}
+		}
+	}
+	if !utf8.Valid(raw) {
+		if r, err := charset.NewReaderLabel("gb18030", bytes.NewReader(raw)); err == nil {
+			if decoded, readErr := io.ReadAll(r); readErr == nil && utf8.Valid(decoded) {
+				return string(decoded)
+			}
+		}
+	}
+	return string(raw)
 }
 
 func extractBodyParts(contentType, cte string, body io.Reader, detail *MessageDetail) {
@@ -206,7 +342,7 @@ func extractBodyParts(contentType, cte string, body io.Reader, detail *MessageDe
 				detail.HasAttachments = true
 				detail.Attachments = append(detail.Attachments, AttachmentMeta{
 					PartID:      fmt.Sprintf("att-%d", len(detail.Attachments)+1),
-					Filename:    part.FileName(),
+					Filename:    decodeMIMEWord(part.FileName()),
 					ContentType: partCT,
 					SizeBytes:   int64(len(data)),
 					ContentID:   strings.Trim(part.Header.Get("Content-ID"), "<>"),
@@ -223,11 +359,11 @@ func extractBodyParts(contentType, cte string, body io.Reader, detail *MessageDe
 	switch mediaType {
 	case "text/plain":
 		if detail.TextBody == "" {
-			detail.TextBody = string(decoded)
+			detail.TextBody = decodeTextCharset(decoded, contentType)
 		}
 	case "text/html":
 		if detail.HTMLBody == "" {
-			detail.HTMLBody = string(decoded)
+			detail.HTMLBody = decodeTextCharset(decoded, contentType)
 		}
 	}
 }
@@ -312,7 +448,7 @@ func findAttachmentPart(contentType string, body io.Reader, targetPartID string,
 					ct = "application/octet-stream"
 				}
 				return &AttachmentDownload{
-					Filename:    part.FileName(),
+					Filename:    decodeMIMEWord(part.FileName()),
 					ContentType: ct,
 					SizeBytes:   int64(len(data)),
 					ContentB64:  encodeB64(data),
