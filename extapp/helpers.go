@@ -73,24 +73,53 @@ func buildRFC2822Message(from string, req SendMessageRequest) []byte {
 	b.WriteString("Date: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
 
-	if req.HTMLBody != "" && req.TextBody != "" {
+	if len(req.Attachments) == 0 {
+		writeRFC2822Body(&b, req.TextBody, req.HTMLBody)
+		return []byte(b.String())
+	}
+
+	mixedBoundary := "urmail_ext_mixed_boundary"
+	b.WriteString("Content-Type: multipart/mixed; boundary=\"" + mixedBoundary + "\"\r\n\r\n")
+	b.WriteString("--" + mixedBoundary + "\r\n")
+	writeRFC2822Body(&b, req.TextBody, req.HTMLBody)
+
+	for _, att := range req.Attachments {
+		ct := strings.TrimSpace(att.ContentType)
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		filename := sanitizeHeaderValue(att.Filename)
+		if filename == "" {
+			filename = "attachment"
+		}
+		b.WriteString("--" + mixedBoundary + "\r\n")
+		b.WriteString("Content-Type: " + sanitizeHeaderValue(ct) + "; name=\"" + strings.ReplaceAll(filename, `"`, "") + "\"\r\n")
+		b.WriteString("Content-Disposition: attachment; filename=\"" + strings.ReplaceAll(filename, `"`, "") + "\"\r\n")
+		b.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		b.WriteString(strings.TrimSpace(att.ContentB64) + "\r\n")
+	}
+	b.WriteString("--" + mixedBoundary + "--\r\n")
+	return []byte(b.String())
+}
+
+func writeRFC2822Body(b *strings.Builder, textBody, htmlBody string) {
+	if htmlBody != "" && textBody != "" {
 		boundary := "urmail_ext_alt_boundary"
 		b.WriteString("Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n")
 		b.WriteString("--" + boundary + "\r\n")
 		b.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-		b.WriteString(base64.StdEncoding.EncodeToString([]byte(req.TextBody)) + "\r\n")
+		b.WriteString(base64.StdEncoding.EncodeToString([]byte(textBody)) + "\r\n")
 		b.WriteString("--" + boundary + "\r\n")
 		b.WriteString("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-		b.WriteString(base64.StdEncoding.EncodeToString([]byte(req.HTMLBody)) + "\r\n")
+		b.WriteString(base64.StdEncoding.EncodeToString([]byte(htmlBody)) + "\r\n")
 		b.WriteString("--" + boundary + "--\r\n")
-	} else if req.HTMLBody != "" {
+	} else if htmlBody != "" {
 		b.WriteString("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-		b.WriteString(base64.StdEncoding.EncodeToString([]byte(req.HTMLBody)) + "\r\n")
+		b.WriteString(base64.StdEncoding.EncodeToString([]byte(htmlBody)) + "\r\n")
 	} else {
 		b.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-		b.WriteString(base64.StdEncoding.EncodeToString([]byte(req.TextBody)) + "\r\n")
+		b.WriteString(base64.StdEncoding.EncodeToString([]byte(textBody)) + "\r\n")
 	}
-	return []byte(b.String())
 }
 
 func sanitizeHeaderValue(v string) string {
@@ -206,7 +235,7 @@ func extractBodyParts(contentType, cte string, body io.Reader, detail *MessageDe
 func decodeTransferBody(cte string, r io.Reader) []byte {
 	switch strings.ToLower(strings.TrimSpace(cte)) {
 	case "base64":
-		raw, _ := io.ReadAll(io.LimitReader(r, 4<<20))
+		raw, _ := io.ReadAll(io.LimitReader(r, 36<<20))
 		cleaned := strings.Map(func(c rune) rune {
 			if c == '\r' || c == '\n' || c == ' ' || c == '\t' {
 				return -1
@@ -218,11 +247,82 @@ func decodeTransferBody(cte string, r io.Reader) []byte {
 		}
 		return raw
 	case "quoted-printable":
-		b, err := io.ReadAll(io.LimitReader(quotedprintable.NewReader(r), 4<<20))
+		b, err := io.ReadAll(io.LimitReader(quotedprintable.NewReader(r), MaxAttachmentBytes+1))
 		if err == nil {
 			return b
 		}
 	}
-	b, _ := io.ReadAll(io.LimitReader(r, 4<<20))
+	b, _ := io.ReadAll(io.LimitReader(r, MaxAttachmentBytes+1))
 	return b
+}
+
+var errAttachmentTooLarge = fmt.Errorf("attachment exceeds %d bytes limit", MaxAttachmentBytes)
+var errAttachmentNotFound = fmt.Errorf("attachment not found")
+
+func extractAttachmentFromRFC2822(raw []byte, partID string) (*AttachmentDownload, error) {
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	attIdx := 0
+	found, err := findAttachmentPart(msg.Header.Get("Content-Type"), msg.Body, partID, &attIdx)
+	if err != nil {
+		return nil, err
+	}
+	if found == nil {
+		return nil, errAttachmentNotFound
+	}
+	return found, nil
+}
+
+func findAttachmentPart(contentType string, body io.Reader, targetPartID string, attIdx *int) (*AttachmentDownload, error) {
+	if contentType == "" {
+		return nil, nil
+	}
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.HasPrefix(strings.ToLower(mediaType), "multipart/") {
+		return nil, nil
+	}
+	boundary := params["boundary"]
+	if boundary == "" {
+		return nil, nil
+	}
+	mr := multipart.NewReader(body, boundary)
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			break
+		}
+		partCT := part.Header.Get("Content-Type")
+		partCTE := part.Header.Get("Content-Transfer-Encoding")
+		disp := part.Header.Get("Content-Disposition")
+		if part.FileName() != "" || strings.HasPrefix(strings.ToLower(disp), "attachment") {
+			*attIdx++
+			curID := fmt.Sprintf("att-%d", *attIdx)
+			if curID == targetPartID {
+				data := decodeTransferBody(partCTE, part)
+				if len(data) > MaxAttachmentBytes {
+					return nil, errAttachmentTooLarge
+				}
+				ct := partCT
+				if mt, _, err := mime.ParseMediaType(partCT); err == nil && mt != "" {
+					ct = mt
+				}
+				if ct == "" {
+					ct = "application/octet-stream"
+				}
+				return &AttachmentDownload{
+					Filename:    part.FileName(),
+					ContentType: ct,
+					SizeBytes:   int64(len(data)),
+					ContentB64:  encodeB64(data),
+				}, nil
+			}
+			continue
+		}
+		if found, err := findAttachmentPart(partCT, part, targetPartID, attIdx); err != nil || found != nil {
+			return found, err
+		}
+	}
+	return nil, nil
 }

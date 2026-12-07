@@ -3,10 +3,12 @@ package extapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
 )
@@ -63,8 +65,21 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 
 	cfg := p.loadConfig(ctx)
 
-	// Admin OAuth app endpoints (may be called without mailbox_id when admin configures BYO OAuth).
+	// Public/status & admin OAuth app endpoints (may be called without mailbox_id).
 	switch {
+	case method == http.MethodGet && path == "/v1/external/status":
+		gmailApp, gmailErr := p.oauth.GetApp(ctx, ProviderGmail, cfg)
+		msApp, msErr := p.oauth.GetApp(ctx, ProviderMSGraph, cfg)
+		return jsonMarshalResponse(http.StatusOK, map[string]any{
+			"enabled":                  true,
+			"allow_user_binding":       cfg.IsUserBindingAllowed(),
+			"max_accounts_per_mailbox": cfg.EffectiveMaxAccountsPerMailbox(),
+			"oauth_providers": map[string]bool{
+				"gmail":   gmailErr == nil && gmailApp != nil && gmailApp.Enabled,
+				"msgraph": msErr == nil && msApp != nil && msApp.Enabled,
+			},
+		})
+
 	case method == http.MethodGet && path == "/v1/external/oauth/apps":
 		var apps []OAuthAppConfig
 		for _, prov := range []string{ProviderGmail, ProviderMSGraph} {
@@ -105,6 +120,9 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		return jsonMarshalResponse(http.StatusOK, res)
 
 	case method == http.MethodPost && path == "/v1/external/oauth/callback":
+		if resp := p.checkBindingQuota(ctx, mailboxID, cfg); resp != nil {
+			return *resp
+		}
 		var body OAuthCallbackRequest
 		if err := decodeReqJSON(req.BodyB64, &body); err != nil {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -121,6 +139,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 			MailboxID:        mailboxID,
 			Provider:         st.Provider,
 			Enabled:          true,
+			AuthStatus:       AuthStatusOK,
 			AccessToken:      tok.AccessToken,
 			RefreshToken:     tok.RefreshToken,
 			TokenExpiresUnix: p.platform.NowUnix() + tok.ExpiresIn,
@@ -142,6 +161,9 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"accounts": redacted})
 
 	case method == http.MethodPost && path == "/v1/external/accounts":
+		if resp := p.checkBindingQuota(ctx, mailboxID, cfg); resp != nil {
+			return *resp
+		}
 		var acct LinkedAccount
 		if err := decodeReqJSON(req.BodyB64, &acct); err != nil {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -151,15 +173,31 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 			acct.Provider = ProviderGenericIMAPSMTP
 		}
 		acct.Enabled = true
+		acct.AuthStatus = AuthStatusOK
 		if err := p.sync.SaveAccount(ctx, &acct); err != nil {
 			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		}
 		return jsonMarshalResponse(http.StatusCreated, map[string]any{"account": acct.Redact()})
 
+	case method == http.MethodPost && path == "/v1/external/accounts/test":
+		var acct LinkedAccount
+		if err := decodeReqJSON(req.BodyB64, &acct); err != nil {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+		}
+		return p.handleTestAccount(ctx, acct)
+
 	case method == http.MethodGet && path == "/v1/external/unified-inbox":
 		limit, _ := strconv.Atoi(query.Get("limit"))
 		offset, _ := strconv.Atoi(query.Get("offset"))
-		res, err := p.sync.UnifiedInbox(ctx, mailboxID, query.Get("folder"), query.Get("q"), limit, offset)
+		res, err := p.sync.UnifiedInbox(ctx, mailboxID, UnifiedInboxQuery{
+			AccountID:   strings.TrimSpace(query.Get("account_id")),
+			Folder:      query.Get("folder"),
+			Query:       query.Get("q"),
+			UnreadOnly:  parseBoolQuery(query.Get("unread_only")),
+			StarredOnly: parseBoolQuery(query.Get("starred_only")),
+			Limit:       limit,
+			Offset:      offset,
+		})
 		if err != nil {
 			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		}
@@ -191,6 +229,18 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
+	}
+
+	if len(parts) == 1 && method == http.MethodPatch {
+		var patch PatchAccountRequest
+		if err := decodeReqJSON(bodyB64, &patch); err != nil {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+		}
+		applyAccountPatch(acct, patch)
+		if err := p.sync.SaveAccount(ctx, acct); err != nil {
+			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		}
+		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": acct.Redact()})
 	}
 
 	sub := ""
@@ -234,12 +284,28 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		if cached, ok := p.sync.GetCachedBody(ctx, acct.ID, msgID); ok {
 			return jsonMarshalResponse(http.StatusOK, map[string]any{"message": cached, "cached": true})
 		}
-		detail, err := p.getAccountMessage(ctx, acct, msgID)
+		detail, err := p.getAccountMessage(ctx, cfg, acct, msgID)
 		if err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
 		}
 		p.sync.PutCachedBody(ctx, cfg, acct.ID, msgID, detail)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"message": detail, "cached": false})
+
+	case method == http.MethodGet && sub == "messages" && len(parts) == 5 && parts[3] == "attachments":
+		msgID, _ := url.PathUnescape(parts[2])
+		partID, _ := url.PathUnescape(parts[4])
+		att, err := p.getAccountAttachment(ctx, cfg, acct, msgID, partID)
+		if err != nil {
+			switch {
+			case errors.Is(err, errAttachmentNotFound):
+				return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": err.Error(), "message_key": "plugin.external_mail.error.attachment_not_found"})
+			case errors.Is(err, errAttachmentTooLarge):
+				return jsonMarshalResponse(http.StatusRequestEntityTooLarge, map[string]any{"error": err.Error(), "message_key": "plugin.external_mail.error.attachment_too_large"})
+			default:
+				return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+			}
+		}
+		return jsonMarshalResponse(http.StatusOK, att)
 
 	case method == http.MethodPost && sub == "messages" && len(parts) == 3 && parts[2] == "read":
 		var body struct {
@@ -252,6 +318,21 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		if err := p.markAccountRead(ctx, acct, body.IDs, body.Read); err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
 		}
+		p.sync.UpdateLocalReadState(ctx, acct.ID, body.IDs, body.Read)
+		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
+
+	case method == http.MethodPost && sub == "messages" && len(parts) == 3 && parts[2] == "star":
+		var body struct {
+			IDs     []string `json:"ids"`
+			Starred bool     `json:"starred"`
+		}
+		if err := decodeReqJSON(bodyB64, &body); err != nil {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+		}
+		if err := p.markAccountStarred(ctx, acct, body.IDs, body.Starred); err != nil {
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+		}
+		p.sync.UpdateLocalStarredState(ctx, acct.ID, body.IDs, body.Starred)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
 
 	case method == http.MethodPost && sub == "messages" && len(parts) == 3 && parts[2] == "delete":
@@ -264,6 +345,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		if err := p.deleteAccountMessages(ctx, acct, body.IDs); err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
 		}
+		p.sync.DeleteLocalIndexedMessages(ctx, acct.ID, body.IDs)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
 
 	case method == http.MethodPost && sub == "send":
@@ -305,14 +387,41 @@ func (p *WASMPlugin) listAccountMessages(ctx context.Context, acct *LinkedAccoun
 	}
 }
 
-func (p *WASMPlugin) getAccountMessage(ctx context.Context, acct *LinkedAccount, msgID string) (*MessageDetail, error) {
+func (p *WASMPlugin) getAccountMessage(ctx context.Context, cfg PluginConfig, acct *LinkedAccount, msgID string) (*MessageDetail, error) {
 	switch acct.Provider {
 	case ProviderGmail:
 		return NewGmailClient(p.platform, "", acct.AccessToken).GetMessage(ctx, msgID)
 	case ProviderMSGraph:
 		return NewMSGraphClient(p.platform, "", acct.AccessToken).GetMessage(ctx, msgID)
 	default:
-		return NewIMAPSMTPClient(p.platform, *acct).GetMessage(ctx, msgID)
+		ic := NewIMAPSMTPClient(p.platform, *acct)
+		raw, summary, err := ic.FetchRawMessage(ctx, msgID)
+		if err != nil {
+			return nil, err
+		}
+		p.sync.PutCachedRawBody(ctx, cfg, acct.ID, msgID, raw)
+		detail := parseRawRFC2822Detail(raw, summary)
+		return &detail, nil
+	}
+}
+
+func (p *WASMPlugin) getAccountAttachment(ctx context.Context, cfg PluginConfig, acct *LinkedAccount, msgID, partID string) (*AttachmentDownload, error) {
+	switch acct.Provider {
+	case ProviderGmail:
+		return NewGmailClient(p.platform, "", acct.AccessToken).GetAttachment(ctx, msgID, partID)
+	case ProviderMSGraph:
+		return NewMSGraphClient(p.platform, "", acct.AccessToken).GetAttachment(ctx, msgID, partID)
+	default:
+		raw, ok := p.sync.GetCachedRawBody(ctx, acct.ID, msgID)
+		if !ok {
+			var err error
+			raw, _, err = NewIMAPSMTPClient(p.platform, *acct).FetchRawMessage(ctx, msgID)
+			if err != nil {
+				return nil, err
+			}
+			p.sync.PutCachedRawBody(ctx, cfg, acct.ID, msgID, raw)
+		}
+		return extractAttachmentFromRFC2822(raw, partID)
 	}
 }
 
@@ -324,6 +433,17 @@ func (p *WASMPlugin) markAccountRead(ctx context.Context, acct *LinkedAccount, i
 		return NewMSGraphClient(p.platform, "", acct.AccessToken).MarkRead(ctx, ids, read)
 	default:
 		return NewIMAPSMTPClient(p.platform, *acct).MarkRead(ctx, ids, read)
+	}
+}
+
+func (p *WASMPlugin) markAccountStarred(ctx context.Context, acct *LinkedAccount, ids []string, starred bool) error {
+	switch acct.Provider {
+	case ProviderGmail:
+		return NewGmailClient(p.platform, "", acct.AccessToken).MarkStarred(ctx, ids, starred)
+	case ProviderMSGraph:
+		return NewMSGraphClient(p.platform, "", acct.AccessToken).MarkStarred(ctx, ids, starred)
+	default:
+		return NewIMAPSMTPClient(p.platform, *acct).MarkStarred(ctx, ids, starred)
 	}
 }
 
@@ -358,10 +478,11 @@ func (p *WASMPlugin) sendAccountMessage(ctx context.Context, acct *LinkedAccount
 func (p *WASMPlugin) OnTick(ctx context.Context, req plugingo.TickRequest) plugingo.TickResponse {
 	if req.TickName == "sync_external_mail" {
 		cfg := p.loadConfig(ctx)
-		synced, failed := p.sync.RunTickSync(ctx, cfg)
+		synced, failed, skipped := p.sync.RunTickSync(ctx, cfg)
 		p.platform.Log("info", "external mail tick sync finished", map[string]any{
-			"synced": synced,
-			"failed": failed,
+			"synced":  synced,
+			"failed":  failed,
+			"skipped": skipped,
 		})
 	}
 	return plugingo.TickResponse{OK: true}
@@ -371,8 +492,8 @@ func (p *WASMPlugin) OnTick(ctx context.Context, req plugingo.TickRequest) plugi
 func (p *WASMPlugin) OnAction(ctx context.Context, req plugingo.ActionRequest) plugingo.ActionResponse {
 	if req.ActionID == "sync_now" {
 		cfg := p.loadConfig(ctx)
-		synced, failed := p.sync.RunTickSync(ctx, cfg)
-		data, _ := json.Marshal(map[string]any{"synced": synced, "failed": failed})
+		synced, failed, skipped := p.sync.RunTickSync(ctx, cfg)
+		data, _ := json.Marshal(map[string]any{"synced": synced, "failed": failed, "skipped": skipped})
 		return plugingo.ActionResponse{
 			OK:         true,
 			MessageKey: "plugin.external_mail.sync.completed",
@@ -380,6 +501,125 @@ func (p *WASMPlugin) OnAction(ctx context.Context, req plugingo.ActionRequest) p
 		}
 	}
 	return plugingo.ActionResponse{OK: false, Error: "unknown action: " + req.ActionID}
+}
+
+func (p *WASMPlugin) checkBindingQuota(ctx context.Context, mailboxID int64, cfg PluginConfig) *plugingo.HTTPResponse {
+	if !cfg.IsUserBindingAllowed() {
+		r := jsonMarshalResponse(http.StatusForbidden, map[string]any{
+			"error":       "external account binding is disabled",
+			"message_key": "plugin.external_mail.error.binding_disabled",
+		})
+		return &r
+	}
+	existing, err := p.sync.ListAccounts(ctx, mailboxID)
+	if err != nil {
+		r := jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return &r
+	}
+	if len(existing) >= cfg.EffectiveMaxAccountsPerMailbox() {
+		r := jsonMarshalResponse(http.StatusForbidden, map[string]any{
+			"error":       "maximum linked accounts per mailbox reached",
+			"message_key": "plugin.external_mail.error.max_accounts_reached",
+		})
+		return &r
+	}
+	return nil
+}
+
+func (p *WASMPlugin) handleTestAccount(ctx context.Context, acct LinkedAccount) plugingo.HTTPResponse {
+	start := time.Now()
+	ic := NewIMAPSMTPClient(p.platform, acct)
+	pingReq := ic.baseIMAPReq("ping")
+	pingResp, err := p.platform.MailIMAPOp(ctx, pingReq)
+	if err != nil {
+		return jsonMarshalResponse(http.StatusOK, map[string]any{
+			"ok":           false,
+			"folder_count": 0,
+			"latency_ms":   time.Since(start).Milliseconds(),
+			"error":        err.Error(),
+		})
+	}
+	if !pingResp.OK {
+		return jsonMarshalResponse(http.StatusOK, map[string]any{
+			"ok":           false,
+			"folder_count": 0,
+			"latency_ms":   time.Since(start).Milliseconds(),
+			"error":        pingResp.Error,
+		})
+	}
+	folders, err := ic.ListFolders(ctx)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		return jsonMarshalResponse(http.StatusOK, map[string]any{
+			"ok":           false,
+			"folder_count": 0,
+			"latency_ms":   latency,
+			"error":        err.Error(),
+		})
+	}
+	return jsonMarshalResponse(http.StatusOK, map[string]any{
+		"ok":           true,
+		"folder_count": len(folders),
+		"latency_ms":   latency,
+		"error":        "",
+	})
+}
+
+func applyAccountPatch(acct *LinkedAccount, patch PatchAccountRequest) {
+	if patch.DisplayName != nil {
+		acct.DisplayName = strings.TrimSpace(*patch.DisplayName)
+	}
+	if patch.Enabled != nil {
+		acct.Enabled = *patch.Enabled
+	}
+	if patch.SyncFolders != nil {
+		acct.SyncFolders = *patch.SyncFolders
+	}
+	if patch.IMAPHost != nil {
+		acct.IMAPHost = strings.TrimSpace(*patch.IMAPHost)
+	}
+	if patch.IMAPPort != nil {
+		acct.IMAPPort = *patch.IMAPPort
+	}
+	if patch.IMAPTLSMode != nil {
+		acct.IMAPTLSMode = strings.TrimSpace(*patch.IMAPTLSMode)
+	}
+	if patch.SMTPHost != nil {
+		acct.SMTPHost = strings.TrimSpace(*patch.SMTPHost)
+	}
+	if patch.SMTPPort != nil {
+		acct.SMTPPort = *patch.SMTPPort
+	}
+	if patch.SMTPTLSMode != nil {
+		acct.SMTPTLSMode = strings.TrimSpace(*patch.SMTPTLSMode)
+	}
+	if patch.Username != nil {
+		acct.Username = strings.TrimSpace(*patch.Username)
+	}
+	credsUpdated := false
+	if patch.Password != nil && *patch.Password != "" {
+		acct.Password = *patch.Password
+		credsUpdated = true
+	}
+	if patch.AccessToken != nil && *patch.AccessToken != "" {
+		acct.AccessToken = *patch.AccessToken
+		credsUpdated = true
+	}
+	if patch.RefreshToken != nil && *patch.RefreshToken != "" {
+		acct.RefreshToken = *patch.RefreshToken
+		credsUpdated = true
+	}
+	if credsUpdated {
+		acct.AuthStatus = AuthStatusOK
+		acct.ConsecutiveFailures = 0
+		acct.NextRetryUnix = 0
+		acct.LastError = ""
+	}
+}
+
+func parseBoolQuery(v string) bool {
+	v = strings.ToLower(strings.TrimSpace(v))
+	return v == "true" || v == "1" || v == "yes"
 }
 
 func parseMailboxIDHeader(headers map[string]string) int64 {

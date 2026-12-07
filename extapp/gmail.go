@@ -214,6 +214,59 @@ func (g *GmailClient) MarkRead(ctx context.Context, ids []string, read bool) err
 	return nil
 }
 
+func (g *GmailClient) MarkStarred(ctx context.Context, ids []string, starred bool) error {
+	for _, id := range ids {
+		body := map[string]any{}
+		if starred {
+			body["addLabelIds"] = []string{"STARRED"}
+		} else {
+			body["removeLabelIds"] = []string{"STARRED"}
+		}
+		if err := g.doJSON(ctx, http.MethodPost, "/users/me/messages/"+url.PathEscape(id)+"/modify", body, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *GmailClient) GetAttachment(ctx context.Context, msgID, partID string) (*AttachmentDownload, error) {
+	var attResp struct {
+		Size int64  `json:"size"`
+		Data string `json:"data"`
+	}
+	if err := g.doJSON(ctx, http.MethodGet, "/users/me/messages/"+url.PathEscape(msgID)+"/attachments/"+url.PathEscape(partID), nil, &attResp); err != nil {
+		return nil, err
+	}
+	raw, err := decodeBase64URL(attResp.Data)
+	if err != nil {
+		return nil, fmt.Errorf("decode gmail attachment: %w", err)
+	}
+	if len(raw) > MaxAttachmentBytes {
+		return nil, errAttachmentTooLarge
+	}
+	filename := partID
+	contentType := "application/octet-stream"
+	if detail, err := g.GetMessage(ctx, msgID); err == nil && detail != nil {
+		for _, a := range detail.Attachments {
+			if a.PartID == partID {
+				if a.Filename != "" {
+					filename = a.Filename
+				}
+				if a.ContentType != "" {
+					contentType = a.ContentType
+				}
+				break
+			}
+		}
+	}
+	return &AttachmentDownload{
+		Filename:    filename,
+		ContentType: contentType,
+		SizeBytes:   int64(len(raw)),
+		ContentB64:  encodeB64(raw),
+	}, nil
+}
+
 func (g *GmailClient) DeleteMessages(ctx context.Context, ids []string) error {
 	for _, id := range ids {
 		if err := g.doJSON(ctx, http.MethodPost, "/users/me/messages/"+url.PathEscape(id)+"/trash", map[string]any{}, nil); err != nil {
@@ -237,10 +290,13 @@ func (g *GmailClient) SendMessage(ctx context.Context, from string, req SendMess
 	return resp.ID, nil
 }
 
-func (g *GmailClient) SyncDelta(ctx context.Context, startHistoryID string, limit int) (msgs []MessageSummary, deletedIDs []string, nextHistoryID string, err error) {
+func (g *GmailClient) SyncDelta(ctx context.Context, folder, startHistoryID string, limit int) (msgs []MessageSummary, deletedIDs []string, nextHistoryID string, err error) {
+	if folder == "" {
+		folder = "INBOX"
+	}
 	if startHistoryID == "" {
-		// Initial sync: fetch recent messages and use the first message's historyId.
-		list, _, err := g.ListMessages(ctx, "INBOX", "", "", limit)
+		// Initial sync: fetch recent messages and use the profile's historyId.
+		list, _, err := g.ListMessages(ctx, folder, "", "", limit)
 		if err != nil {
 			return nil, nil, "", err
 		}

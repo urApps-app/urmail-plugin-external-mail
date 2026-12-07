@@ -206,6 +206,30 @@ func (m *MSGraphClient) GetMessage(ctx context.Context, id string) (*MessageDeta
 			detail.TextBody = gm.Body.Content
 		}
 	}
+	if gm.HasAttachments {
+		var attResp struct {
+			Value []struct {
+				ID          string `json:"id"`
+				Name        string `json:"name"`
+				ContentType string `json:"contentType"`
+				Size        int64  `json:"size"`
+				ContentID   string `json:"contentId"`
+				IsInline    bool   `json:"isInline"`
+			} `json:"value"`
+		}
+		if err := m.doJSON(ctx, http.MethodGet, "/me/messages/"+url.PathEscape(id)+"/attachments?$select=id,name,contentType,size,contentId,isInline", nil, &attResp); err == nil {
+			for _, a := range attResp.Value {
+				detail.Attachments = append(detail.Attachments, AttachmentMeta{
+					PartID:      a.ID,
+					Filename:    a.Name,
+					ContentType: a.ContentType,
+					SizeBytes:   a.Size,
+					ContentID:   a.ContentID,
+					Inline:      a.IsInline,
+				})
+			}
+		}
+	}
 	return detail, nil
 }
 
@@ -216,6 +240,50 @@ func (m *MSGraphClient) MarkRead(ctx context.Context, ids []string, read bool) e
 		}
 	}
 	return nil
+}
+
+func (m *MSGraphClient) MarkStarred(ctx context.Context, ids []string, starred bool) error {
+	status := "notFlagged"
+	if starred {
+		status = "flagged"
+	}
+	for _, id := range ids {
+		if err := m.doJSON(ctx, http.MethodPatch, "/me/messages/"+url.PathEscape(id), map[string]any{
+			"flag": map[string]string{"flagStatus": status},
+		}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *MSGraphClient) GetAttachment(ctx context.Context, msgID, partID string) (*AttachmentDownload, error) {
+	var att struct {
+		Name         string `json:"name"`
+		ContentType  string `json:"contentType"`
+		Size         int64  `json:"size"`
+		ContentBytes string `json:"contentBytes"`
+	}
+	if err := m.doJSON(ctx, http.MethodGet, "/me/messages/"+url.PathEscape(msgID)+"/attachments/"+url.PathEscape(partID), nil, &att); err != nil {
+		return nil, err
+	}
+	raw, err := decodeB64(att.ContentBytes)
+	if err != nil {
+		return nil, fmt.Errorf("decode msgraph attachment: %w", err)
+	}
+	if len(raw) > MaxAttachmentBytes {
+		return nil, errAttachmentTooLarge
+	}
+	ct := att.ContentType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	return &AttachmentDownload{
+		Filename:    att.Name,
+		ContentType: ct,
+		SizeBytes:   int64(len(raw)),
+		ContentB64:  encodeB64(raw),
+	}, nil
 }
 
 func (m *MSGraphClient) DeleteMessages(ctx context.Context, ids []string) error {
@@ -242,13 +310,30 @@ func (m *MSGraphClient) SendMessage(ctx context.Context, req SendMessageRequest)
 		contentType = "HTML"
 		content = req.HTMLBody
 	}
+	msgObj := map[string]any{
+		"subject":      req.Subject,
+		"body":         map[string]string{"contentType": contentType, "content": content},
+		"toRecipients": toRecipients,
+		"ccRecipients": ccRecipients,
+	}
+	if len(req.Attachments) > 0 {
+		atts := make([]map[string]any, 0, len(req.Attachments))
+		for _, a := range req.Attachments {
+			ct := strings.TrimSpace(a.ContentType)
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
+			atts = append(atts, map[string]any{
+				"@odata.type":  "#microsoft.graph.fileAttachment",
+				"name":         a.Filename,
+				"contentType":  ct,
+				"contentBytes": a.ContentB64,
+			})
+		}
+		msgObj["attachments"] = atts
+	}
 	payload := map[string]any{
-		"message": map[string]any{
-			"subject":      req.Subject,
-			"body":         map[string]string{"contentType": contentType, "content": content},
-			"toRecipients": toRecipients,
-			"ccRecipients": ccRecipients,
-		},
+		"message":         msgObj,
 		"saveToSentItems": true,
 	}
 	return m.doJSON(ctx, http.MethodPost, "/me/sendMail", payload, nil)

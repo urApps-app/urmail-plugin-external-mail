@@ -1,7 +1,7 @@
 {
   "id": "external-mail",
   "name": "External Mail Sync",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "urmail-official",
   "description": "Connect and synchronize external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.",
   "license": "AGPL-3.0",
@@ -107,6 +107,24 @@
         "title": "Allow Private Endpoints",
         "description": "Permit connections to explicitly allowlisted private network endpoints.",
         "default": false
+      },
+      "allow_user_binding": {
+        "type": "boolean",
+        "title": "Allow User Account Binding",
+        "description": "Allow mailbox users to bind and manage external email accounts.",
+        "default": true
+      },
+      "max_accounts_per_mailbox": {
+        "type": "integer",
+        "title": "Max Accounts Per Mailbox",
+        "description": "Maximum number of external accounts each mailbox user can link.",
+        "default": 5
+      },
+      "max_indexed_messages_per_folder": {
+        "type": "integer",
+        "title": "Max Indexed Messages Per Folder",
+        "description": "Maximum number of messages cached in the local index per folder.",
+        "default": 500
       }
     }
   }

@@ -1,0 +1,621 @@
+package extapp
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
+)
+
+type mockPlatform struct {
+	kv          map[string][]byte
+	nowUnix     int64
+	configJSON  string
+	httpHandler func(req plugingo.OutboundHTTPRequest) (plugingo.OutboundHTTPResponse, error)
+	imapHandler func(req plugingo.IMAPOpRequest) (plugingo.IMAPOpResponse, error)
+	smtpHandler func(req plugingo.SMTPSendRequest) (plugingo.SMTPSendResponse, error)
+}
+
+func newMockPlatform() *mockPlatform {
+	return &mockPlatform{
+		kv:         make(map[string][]byte),
+		nowUnix:    1700000000,
+		configJSON: `{"plugin_id":"external-mail","config":{"sync_interval_seconds":300,"sync_window_days":90}}`,
+	}
+}
+
+func (m *mockPlatform) HostAPICall(_ context.Context, req plugingo.HostAPICallRequest) (plugingo.HostAPICallResponse, error) {
+	if req.Path == "/api/plugin/v1/self/config" {
+		return plugingo.HostAPICallResponse{
+			Status:  200,
+			BodyB64: encodeB64([]byte(m.configJSON)),
+		}, nil
+	}
+	return plugingo.HostAPICallResponse{Status: 404}, nil
+}
+
+func (m *mockPlatform) DoHTTPRequest(_ context.Context, req plugingo.OutboundHTTPRequest) (plugingo.OutboundHTTPResponse, error) {
+	if m.httpHandler != nil {
+		return m.httpHandler(req)
+	}
+	return plugingo.OutboundHTTPResponse{Status: 404}, nil
+}
+
+func (m *mockPlatform) MailIMAPOp(_ context.Context, req plugingo.IMAPOpRequest) (plugingo.IMAPOpResponse, error) {
+	if m.imapHandler != nil {
+		return m.imapHandler(req)
+	}
+	return plugingo.IMAPOpResponse{OK: true}, nil
+}
+
+func (m *mockPlatform) MailSMTPSend(_ context.Context, req plugingo.SMTPSendRequest) (plugingo.SMTPSendResponse, error) {
+	if m.smtpHandler != nil {
+		return m.smtpHandler(req)
+	}
+	return plugingo.SMTPSendResponse{OK: true}, nil
+}
+
+func (m *mockPlatform) KVGet(_ context.Context, key string) ([]byte, bool, error) {
+	v, ok := m.kv[key]
+	if !ok {
+		return nil, false, nil
+	}
+	cp := make([]byte, len(v))
+	copy(cp, v)
+	return cp, true, nil
+}
+
+func (m *mockPlatform) KVPut(_ context.Context, key string, val []byte, _ int64) error {
+	cp := make([]byte, len(val))
+	copy(cp, val)
+	m.kv[key] = cp
+	return nil
+}
+
+func (m *mockPlatform) KVDelete(_ context.Context, key string) error {
+	delete(m.kv, key)
+	return nil
+}
+
+func (m *mockPlatform) KVList(_ context.Context, prefix string, limit int) ([]string, error) {
+	var out []string
+	for k := range m.kv {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, k)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *mockPlatform) Log(_, _ string, _ map[string]any) {}
+func (m *mockPlatform) NowUnix() int64                    { return m.nowUnix }
+func (m *mockPlatform) RandomBytes(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return b
+}
+
+func callPluginHTTP(t *testing.T, p *WASMPlugin, method, path, query, mailboxID string, body any) (int, map[string]any) {
+	t.Helper()
+	var b64 string
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		b64 = encodeB64(raw)
+	}
+	hdrs := map[string]string{}
+	if mailboxID != "" {
+		hdrs["X-Urmail-Mailbox-ID"] = mailboxID
+	}
+	resp := p.HandleHTTP(context.Background(), plugingo.HTTPRequest{
+		Method:  method,
+		Path:    path,
+		Query:   query,
+		Headers: hdrs,
+		BodyB64: b64,
+	})
+	raw, _ := decodeB64(resp.BodyB64)
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return resp.Status, out
+}
+
+func TestCredentialEncryptionAndBackwardCompat(t *testing.T) {
+	plat := newMockPlatform()
+	p, err := NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	acct := &LinkedAccount{
+		MailboxID:    1,
+		Provider:     ProviderGenericIMAPSMTP,
+		Email:        "alice@example.com",
+		Enabled:      true,
+		Password:     "super-secret-pw",
+		AccessToken:  "tok-123",
+		RefreshToken: "ref-456",
+	}
+	if err := p.sync.SaveAccount(ctx, acct); err != nil {
+		t.Fatalf("SaveAccount: %v", err)
+	}
+	// In-memory struct must retain plaintext credentials.
+	if acct.Password != "super-secret-pw" || acct.AccessToken != "tok-123" || acct.RefreshToken != "ref-456" {
+		t.Fatalf("SaveAccount mutated in-memory credentials: %+v", acct)
+	}
+
+	// KV must have sys:cred_key (32 bytes) and encrypted values.
+	keyBytes, ok := plat.kv[kvCredKey]
+	if !ok || len(keyBytes) != 32 {
+		t.Fatalf("expected 32-byte key in %s, got ok=%v len=%d", kvCredKey, ok, len(keyBytes))
+	}
+	rawStored := plat.kv[accountKVKey(acct.ID)]
+	var storedAcct LinkedAccount
+	if err := json.Unmarshal(rawStored, &storedAcct); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{storedAcct.Password, storedAcct.AccessToken, storedAcct.RefreshToken} {
+		if !strings.HasPrefix(v, credEncPrefix) {
+			t.Fatalf("expected %q prefix, got %q", credEncPrefix, v)
+		}
+	}
+
+	// GetAccount and ListAccounts must decrypt transparently.
+	got, err := p.sync.GetAccount(ctx, acct.ID)
+	if err != nil {
+		t.Fatalf("GetAccount: %v", err)
+	}
+	if got.Password != "super-secret-pw" || got.AccessToken != "tok-123" || got.RefreshToken != "ref-456" {
+		t.Fatalf("GetAccount decrypted mismatch: %+v", got)
+	}
+	list, err := p.sync.ListAccounts(ctx, 1)
+	if err != nil || len(list) != 1 || list[0].Password != "super-secret-pw" {
+		t.Fatalf("ListAccounts decrypted mismatch: err=%v list=%+v", err, list)
+	}
+
+	// Backward compatibility: plaintext account in KV.
+	legacy := LinkedAccount{
+		ID:        "legacy1",
+		MailboxID: 1,
+		Provider:  ProviderGenericIMAPSMTP,
+		Email:     "legacy@example.com",
+		Enabled:   true,
+		Password:  "plain-pw",
+	}
+	legacyRaw, _ := json.Marshal(legacy)
+	plat.kv[accountKVKey("legacy1")] = legacyRaw
+	gotLegacy, err := p.sync.GetAccount(ctx, "legacy1")
+	if err != nil || gotLegacy.Password != "plain-pw" {
+		t.Fatalf("legacy plaintext read failed: err=%v got=%+v", err, gotLegacy)
+	}
+}
+
+func TestStatusTestPatchAndQuotas(t *testing.T) {
+	plat := newMockPlatform()
+	plat.configJSON = `{"plugin_id":"external-mail","config":{"allow_user_binding":true,"max_accounts_per_mailbox":2,"google_enabled":true,"google_client_id":"g-cid"}}`
+	plat.imapHandler = func(req plugingo.IMAPOpRequest) (plugingo.IMAPOpResponse, error) {
+		switch req.Op {
+		case "ping":
+			if req.Password == "bad" {
+				return plugingo.IMAPOpResponse{OK: false, Error: "AUTHENTICATIONFAILED"}, nil
+			}
+			return plugingo.IMAPOpResponse{OK: true}, nil
+		case "list_folders":
+			return plugingo.IMAPOpResponse{
+				OK: true,
+				Folders: []plugingo.IMAPFolder{
+					{Name: "INBOX"},
+					{Name: "Sent"},
+				},
+			}, nil
+		default:
+			return plugingo.IMAPOpResponse{OK: true}, nil
+		}
+	}
+	p, _ := NewWASMPlugin(plat)
+
+	// GET /v1/external/status
+	st, body := callPluginHTTP(t, p, http.MethodGet, "/v1/external/status", "", "", nil)
+	if st != 200 || body["enabled"] != true || body["allow_user_binding"] != true || body["max_accounts_per_mailbox"].(float64) != 2 {
+		t.Fatalf("unexpected status response: %d %v", st, body)
+	}
+	provs := body["oauth_providers"].(map[string]any)
+	if provs["gmail"] != true || provs["msgraph"] != false {
+		t.Fatalf("unexpected oauth_providers: %v", provs)
+	}
+
+	// POST /v1/external/accounts/test (success & failure)
+	st, testOK := callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/test", "", "1", map[string]any{
+		"imap_host": "imap.example.com",
+		"username":  "u",
+		"password":  "good",
+	})
+	if st != 200 || testOK["ok"] != true || testOK["folder_count"].(float64) != 2 {
+		t.Fatalf("test connection expected ok=true, got %d %v", st, testOK)
+	}
+	st, testFail := callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/test", "", "1", map[string]any{
+		"imap_host": "imap.example.com",
+		"username":  "u",
+		"password":  "bad",
+	})
+	if st != 200 || testFail["ok"] != false || testFail["error"] == "" {
+		t.Fatalf("test connection expected ok=false, got %d %v", st, testFail)
+	}
+
+	// Create 2 accounts, 3rd hits max_accounts_per_mailbox=2
+	st, a1 := callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts", "", "1", map[string]any{
+		"email": "one@example.com", "imap_host": "imap.example.com", "password": "p1",
+	})
+	if st != 201 {
+		t.Fatalf("create account 1 failed: %d %v", st, a1)
+	}
+	acctID := a1["account"].(map[string]any)["id"].(string)
+
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts", "", "1", map[string]any{
+		"email": "two@example.com", "imap_host": "imap.example.com", "password": "p2",
+	})
+	if st != 201 {
+		t.Fatalf("create account 2 failed: %d", st)
+	}
+	st, quotaErr := callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts", "", "1", map[string]any{
+		"email": "three@example.com", "imap_host": "imap.example.com", "password": "p3",
+	})
+	if st != 403 {
+		t.Fatalf("expected 403 quota error, got %d %v", st, quotaErr)
+	}
+
+	// Simulate auth failure state, then PATCH with new password resets auth_status & counters
+	acctObj, _ := p.sync.GetAccount(context.Background(), acctID)
+	acctObj.AuthStatus = AuthStatusReauthRequired
+	acctObj.ConsecutiveFailures = 3
+	acctObj.NextRetryUnix = 1700001000
+	acctObj.LastError = "401"
+	_ = p.sync.SaveAccount(context.Background(), acctObj)
+
+	st, patched := callPluginHTTP(t, p, http.MethodPatch, "/v1/external/accounts/"+acctID, "", "1", map[string]any{
+		"display_name": "Work Mail",
+		"sync_folders": []string{"Sent", "Archive"},
+		"password":     "new-pw",
+	})
+	if st != 200 {
+		t.Fatalf("PATCH failed: %d %v", st, patched)
+	}
+	pa := patched["account"].(map[string]any)
+	if pa["display_name"] != "Work Mail" || pa["auth_status"] != AuthStatusOK || pa["consecutive_failures"] != nil {
+		t.Fatalf("unexpected patched account: %v", pa)
+	}
+
+	// allow_user_binding=false blocks POST /accounts and /oauth/callback
+	plat.configJSON = `{"plugin_id":"external-mail","config":{"allow_user_binding":false}}`
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts", "", "2", map[string]any{"email": "x@example.com"})
+	if st != 403 {
+		t.Fatalf("expected 403 when allow_user_binding=false, got %d", st)
+	}
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/oauth/callback", "", "2", map[string]any{"code": "c", "state": "s"})
+	if st != 403 {
+		t.Fatalf("expected 403 on oauth/callback when allow_user_binding=false, got %d", st)
+	}
+}
+
+func TestSyncFoldersBackoffAndEmptyAction(t *testing.T) {
+	plat := newMockPlatform()
+	p, _ := NewWASMPlugin(plat)
+	ctx := context.Background()
+
+	// Empty KV: OnAction("sync_now") must succeed with synced=0, failed=0, skipped=0.
+	actResp := p.OnAction(ctx, plugingo.ActionRequest{ActionID: "sync_now"})
+	if !actResp.OK {
+		t.Fatalf("sync_now on empty KV failed: %+v", actResp)
+	}
+	var actData map[string]int
+	_ = json.Unmarshal(actResp.Data, &actData)
+	if actData["synced"] != 0 || actData["failed"] != 0 || actData["skipped"] != 0 {
+		t.Fatalf("unexpected sync_now empty data: %v", actData)
+	}
+
+	// Account with SyncFolders and transient error -> backoff
+	failMode := "transient"
+	plat.imapHandler = func(req plugingo.IMAPOpRequest) (plugingo.IMAPOpResponse, error) {
+		if req.Op == "sync_uids" {
+			switch failMode {
+			case "transient":
+				return plugingo.IMAPOpResponse{OK: false, Error: "dial tcp: i/o timeout"}, nil
+			case "auth":
+				return plugingo.IMAPOpResponse{OK: false, Error: "LOGIN failed: AUTHENTICATIONFAILED"}, nil
+			case "ok":
+				return plugingo.IMAPOpResponse{
+					OK:          true,
+					UIDValidity: 1,
+					Messages: []plugingo.IMAPMessage{
+						{UID: 10, Subject: "Msg in " + req.Folder, From: "a@b.com"},
+					},
+				}, nil
+			}
+		}
+		return plugingo.IMAPOpResponse{OK: true}, nil
+	}
+
+	acct := &LinkedAccount{
+		MailboxID:   1,
+		Provider:    ProviderGenericIMAPSMTP,
+		Email:       "u@example.com",
+		Enabled:     true,
+		SyncFolders: []string{"Work"},
+	}
+	_ = p.sync.SaveAccount(ctx, acct)
+
+	// 1st tick: transient error -> ConsecutiveFailures=1, NextRetryUnix = now + 300
+	s1, f1, sk1 := p.sync.RunTickSync(ctx, PluginConfig{})
+	if s1 != 0 || f1 != 1 || sk1 != 0 {
+		t.Fatalf("expected 0/1/0, got %d/%d/%d", s1, f1, sk1)
+	}
+	updated, _ := p.sync.GetAccount(ctx, acct.ID)
+	if updated.AuthStatus != AuthStatusError || updated.ConsecutiveFailures != 1 || updated.NextRetryUnix != plat.nowUnix+300 {
+		t.Fatalf("unexpected transient failure state: %+v", updated)
+	}
+
+	// 2nd tick before backoff expires -> skipped=1
+	plat.nowUnix += 100
+	s2, f2, sk2 := p.sync.RunTickSync(ctx, PluginConfig{})
+	if s2 != 0 || f2 != 0 || sk2 != 1 {
+		t.Fatalf("expected 0/0/1 during backoff, got %d/%d/%d", s2, f2, sk2)
+	}
+
+	// Advance past backoff, switch to auth error -> reauth_required
+	plat.nowUnix += 300
+	failMode = "auth"
+	_, f3, _ := p.sync.RunTickSync(ctx, PluginConfig{})
+	if f3 != 1 {
+		t.Fatalf("expected 1 failure on auth error, got %d", f3)
+	}
+	updated, _ = p.sync.GetAccount(ctx, acct.ID)
+	if updated.AuthStatus != AuthStatusReauthRequired {
+		t.Fatalf("expected reauth_required, got %s", updated.AuthStatus)
+	}
+	// Tick must skip reauth_required
+	_, _, sk4 := p.sync.RunTickSync(ctx, PluginConfig{})
+	if sk4 != 1 {
+		t.Fatalf("expected skipped=1 for reauth_required, got %d", sk4)
+	}
+
+	// Reset auth_status and sync both INBOX and Work
+	failMode = "ok"
+	updated.AuthStatus = AuthStatusOK
+	_ = p.sync.SaveAccount(ctx, updated)
+	syncedCount, err := p.sync.SyncAccount(ctx, PluginConfig{}, updated)
+	if err != nil || syncedCount != 2 {
+		t.Fatalf("expected 2 messages synced across INBOX+Work, got count=%d err=%v", syncedCount, err)
+	}
+}
+
+func TestStarIndexSyncAttachmentsAndUnifiedFilters(t *testing.T) {
+	plat := newMockPlatform()
+	rawMIME := "From: sender@example.com\r\nTo: alice@example.com\r\nSubject: With Attachment\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/plain\r\n\r\nHello\r\n--b1\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte("hello attachment")) + "\r\n--b1--\r\n"
+
+	var starOpSeen bool
+	var smtpReqSeen plugingo.SMTPSendRequest
+	plat.imapHandler = func(req plugingo.IMAPOpRequest) (plugingo.IMAPOpResponse, error) {
+		switch req.Op {
+		case "set_starred":
+			starOpSeen = req.Starred && len(req.UIDs) == 1 && req.UIDs[0] == 42
+			return plugingo.IMAPOpResponse{OK: true}, nil
+		case "fetch_body":
+			return plugingo.IMAPOpResponse{
+				OK:      true,
+				BodyB64: encodeB64([]byte(rawMIME)),
+				Messages: []plugingo.IMAPMessage{
+					{UID: 42, Subject: "With Attachment", From: "sender@example.com", HasAttachments: true},
+				},
+			}, nil
+		case "sync_uids":
+			return plugingo.IMAPOpResponse{
+				OK:          true,
+				UIDValidity: 10,
+				Messages: []plugingo.IMAPMessage{
+					{UID: 42, Subject: "With Attachment", From: "sender@example.com", Read: false, Starred: false},
+					{UID: 43, Subject: "Read Msg", From: "other@example.com", Read: true, Starred: false},
+				},
+			}, nil
+		default:
+			return plugingo.IMAPOpResponse{OK: true}, nil
+		}
+	}
+	plat.smtpHandler = func(req plugingo.SMTPSendRequest) (plugingo.SMTPSendResponse, error) {
+		smtpReqSeen = req
+		return plugingo.SMTPSendResponse{OK: true}, nil
+	}
+
+	p, _ := NewWASMPlugin(plat)
+	st, created := callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts", "", "1", map[string]any{
+		"email": "alice@example.com", "imap_host": "imap.example.com", "smtp_host": "smtp.example.com", "password": "pw",
+	})
+	if st != 201 {
+		t.Fatalf("create account failed: %d", st)
+	}
+	acctID := created["account"].(map[string]any)["id"].(string)
+
+	// Sync to populate idx:<acctID>:INBOX
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/"+acctID+"/sync", "", "1", nil)
+	if st != 200 {
+		t.Fatalf("sync failed: %d", st)
+	}
+
+	// Star message INBOX:42 -> updates IMAP and local KV index immediately
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/"+acctID+"/messages/star", "", "1", map[string]any{
+		"ids":     []string{"INBOX:42"},
+		"starred": true,
+	})
+	if st != 200 || !starOpSeen {
+		t.Fatalf("star failed: st=%d starOpSeen=%v", st, starOpSeen)
+	}
+
+	// UnifiedInbox with starred_only=true & unread_only=true
+	st, uni := callPluginHTTP(t, p, http.MethodGet, "/v1/external/unified-inbox", fmt.Sprintf("account_id=%s&starred_only=true&unread_only=true", acctID), "1", nil)
+	if st != 200 || uni["total"].(float64) != 1 {
+		t.Fatalf("expected 1 starred+unread message, got %d %v", st, uni)
+	}
+
+	// MarkRead -> unread_only=true now returns 0
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/"+acctID+"/messages/read", "", "1", map[string]any{
+		"ids":  []string{"INBOX:42"},
+		"read": true,
+	})
+	if st != 200 {
+		t.Fatalf("mark read failed: %d", st)
+	}
+	st, uniAfterRead := callPluginHTTP(t, p, http.MethodGet, "/v1/external/unified-inbox", "unread_only=true", "1", nil)
+	if st != 200 || uniAfterRead["total"].(float64) != 0 {
+		t.Fatalf("expected 0 unread messages after MarkRead, got %d %v", st, uniAfterRead)
+	}
+
+	// Download attachment att-1 from IMAP message INBOX:42
+	st, attResp := callPluginHTTP(t, p, http.MethodGet, "/v1/external/accounts/"+acctID+"/messages/INBOX%3A42/attachments/att-1", "", "1", nil)
+	if st != 200 || attResp["filename"] != "note.txt" {
+		t.Fatalf("attachment download failed: %d %v", st, attResp)
+	}
+	attBytes, _ := base64.StdEncoding.DecodeString(attResp["content_b64"].(string))
+	if string(attBytes) != "hello attachment" {
+		t.Fatalf("unexpected attachment content: %q", string(attBytes))
+	}
+
+	// Send with attachment over SMTP
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/"+acctID+"/send", "", "1", map[string]any{
+		"to":        []string{"bob@example.com"},
+		"subject":   "With File",
+		"text_body": "See attached",
+		"attachments": []map[string]any{
+			{
+				"filename":     "hello.txt",
+				"content_type": "text/plain",
+				"content_b64":  base64.StdEncoding.EncodeToString([]byte("hi")),
+			},
+		},
+	})
+	if st != 200 || smtpReqSeen.Subject != "With File" || len(smtpReqSeen.Attachments) != 1 {
+		t.Fatalf("send with attachment failed: st=%d req=%+v", st, smtpReqSeen)
+	}
+
+	// Delete message INBOX:42 -> removed from local KV index immediately
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/"+acctID+"/messages/delete", "", "1", map[string]any{
+		"ids": []string{"INBOX:42"},
+	})
+	if st != 200 {
+		t.Fatalf("delete failed: %d", st)
+	}
+	st, uniAfterDel := callPluginHTTP(t, p, http.MethodGet, "/v1/external/unified-inbox", "", "1", nil)
+	if st != 200 || uniAfterDel["total"].(float64) != 1 {
+		t.Fatalf("expected 1 remaining message after delete, got %d %v", st, uniAfterDel)
+	}
+}
+
+func TestGmailAndMSGraphStarAttachmentsAndSend(t *testing.T) {
+	plat := newMockPlatform()
+	var gmailStarCalled, msStarCalled, gmailSendHasAtt, msSendHasAtt bool
+	plat.httpHandler = func(req plugingo.OutboundHTTPRequest) (plugingo.OutboundHTTPResponse, error) {
+		switch {
+		case req.URL == "https://gmail.googleapis.com/gmail/v1/users/me/messages/gm-1/modify":
+			raw, _ := decodeB64(req.BodyB64)
+			if strings.Contains(string(raw), `"STARRED"`) {
+				gmailStarCalled = true
+			}
+			return plugingo.OutboundHTTPResponse{Status: 200, BodyB64: encodeB64([]byte(`{}`))}, nil
+		case req.URL == "https://gmail.googleapis.com/gmail/v1/users/me/messages/gm-1/attachments/att-gm-1":
+			data := base64.RawURLEncoding.EncodeToString([]byte("gmail-att-data"))
+			return plugingo.OutboundHTTPResponse{Status: 200, BodyB64: encodeB64([]byte(`{"size":14,"data":"` + data + `"}`))}, nil
+		case req.URL == "https://gmail.googleapis.com/gmail/v1/users/me/messages/gm-1?format=full":
+			return plugingo.OutboundHTTPResponse{Status: 200, BodyB64: encodeB64([]byte(`{"id":"gm-1","payload":{"parts":[{"partId":"1","filename":"report.pdf","mimeType":"application/pdf","body":{"attachmentId":"att-gm-1","size":14}}]}}`))}, nil
+		case req.URL == "https://gmail.googleapis.com/gmail/v1/users/me/messages/send":
+			raw, _ := decodeB64(req.BodyB64)
+			var payload map[string]string
+			_ = json.Unmarshal(raw, &payload)
+			mimeBytes, _ := base64.RawURLEncoding.DecodeString(payload["raw"])
+			if strings.Contains(string(mimeBytes), "multipart/mixed") && strings.Contains(string(mimeBytes), `filename="a.txt"`) {
+				gmailSendHasAtt = true
+			}
+			return plugingo.OutboundHTTPResponse{Status: 200, BodyB64: encodeB64([]byte(`{"id":"sent-1"}`))}, nil
+
+		case req.URL == "https://graph.microsoft.com/v1.0/me/messages/ms-1" && req.Method == http.MethodPatch:
+			raw, _ := decodeB64(req.BodyB64)
+			if strings.Contains(string(raw), `"flagged"`) {
+				msStarCalled = true
+			}
+			return plugingo.OutboundHTTPResponse{Status: 200, BodyB64: encodeB64([]byte(`{}`))}, nil
+		case req.URL == "https://graph.microsoft.com/v1.0/me/messages/ms-1/attachments/att-ms-1":
+			b64 := base64.StdEncoding.EncodeToString([]byte("ms-att-data"))
+			return plugingo.OutboundHTTPResponse{Status: 200, BodyB64: encodeB64([]byte(`{"name":"doc.txt","contentType":"text/plain","size":11,"contentBytes":"` + b64 + `"}`))}, nil
+		case req.URL == "https://graph.microsoft.com/v1.0/me/sendMail":
+			raw, _ := decodeB64(req.BodyB64)
+			if strings.Contains(string(raw), `#microsoft.graph.fileAttachment`) && strings.Contains(string(raw), `"b.txt"`) {
+				msSendHasAtt = true
+			}
+			return plugingo.OutboundHTTPResponse{Status: 202}, nil
+		default:
+			return plugingo.OutboundHTTPResponse{Status: 404}, nil
+		}
+	}
+
+	p, _ := NewWASMPlugin(plat)
+	st, gResp := callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts", "", "1", map[string]any{
+		"provider": "gmail", "email": "g@gmail.com", "access_token": "gtok",
+	})
+	if st != 201 {
+		t.Fatalf("create gmail account: %d", st)
+	}
+	gID := gResp["account"].(map[string]any)["id"].(string)
+
+	st, mResp := callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts", "", "1", map[string]any{
+		"provider": "msgraph", "email": "m@outlook.com", "access_token": "mtok",
+	})
+	if st != 201 {
+		t.Fatalf("create msgraph account: %d", st)
+	}
+	mID := mResp["account"].(map[string]any)["id"].(string)
+
+	// Star
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/"+gID+"/messages/star", "", "1", map[string]any{"ids": []string{"gm-1"}, "starred": true})
+	if st != 200 || !gmailStarCalled {
+		t.Fatalf("gmail star failed: st=%d called=%v", st, gmailStarCalled)
+	}
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/"+mID+"/messages/star", "", "1", map[string]any{"ids": []string{"ms-1"}, "starred": true})
+	if st != 200 || !msStarCalled {
+		t.Fatalf("msgraph star failed: st=%d called=%v", st, msStarCalled)
+	}
+
+	// Attachments
+	st, gAtt := callPluginHTTP(t, p, http.MethodGet, "/v1/external/accounts/"+gID+"/messages/gm-1/attachments/att-gm-1", "", "1", nil)
+	if st != 200 || gAtt["filename"] != "report.pdf" || gAtt["content_type"] != "application/pdf" {
+		t.Fatalf("gmail attachment failed: %d %v", st, gAtt)
+	}
+	st, mAtt := callPluginHTTP(t, p, http.MethodGet, "/v1/external/accounts/"+mID+"/messages/ms-1/attachments/att-ms-1", "", "1", nil)
+	if st != 200 || mAtt["filename"] != "doc.txt" || mAtt["content_type"] != "text/plain" {
+		t.Fatalf("msgraph attachment failed: %d %v", st, mAtt)
+	}
+
+	// Send with attachments
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/"+gID+"/send", "", "1", map[string]any{
+		"to": []string{"x@y.com"}, "subject": "G", "text_body": "hi",
+		"attachments": []map[string]any{{"filename": "a.txt", "content_type": "text/plain", "content_b64": base64.StdEncoding.EncodeToString([]byte("1"))}},
+	})
+	if st != 200 || !gmailSendHasAtt {
+		t.Fatalf("gmail send with attachment failed: st=%d hasAtt=%v", st, gmailSendHasAtt)
+	}
+	st, _ = callPluginHTTP(t, p, http.MethodPost, "/v1/external/accounts/"+mID+"/send", "", "1", map[string]any{
+		"to": []string{"x@y.com"}, "subject": "M", "text_body": "hi",
+		"attachments": []map[string]any{{"filename": "b.txt", "content_type": "text/plain", "content_b64": base64.StdEncoding.EncodeToString([]byte("2"))}},
+	})
+	if st != 200 || !msSendHasAtt {
+		t.Fatalf("msgraph send with attachment failed: st=%d hasAtt=%v", st, msSendHasAtt)
+	}
+}

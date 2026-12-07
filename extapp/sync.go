@@ -15,6 +15,7 @@ const (
 	kvCursorPrefix  = "cursor:"
 	kvIndexPrefix   = "idx:"
 	kvBodyPrefix    = "body:"
+	kvRawBodyPrefix = "raw:"
 )
 
 // StoreAndSync manages KV-persisted linked accounts, incremental sync state,
@@ -45,11 +46,23 @@ func bodyKVKey(id, nativeID string) string {
 	return kvBodyPrefix + id + ":" + hex.EncodeToString(sum[:16])
 }
 
+func rawBodyKVKey(id, nativeID string) string {
+	sum := sha256.Sum256([]byte(id + "\x00" + nativeID))
+	return kvRawBodyPrefix + id + ":" + hex.EncodeToString(sum[:16])
+}
+
 func (s *StoreAndSync) SaveAccount(ctx context.Context, acct *LinkedAccount) error {
 	if acct.ID == "" {
 		acct.ID = hex.EncodeToString(s.platform.RandomBytes(8))
 	}
-	raw, err := json.Marshal(acct)
+	if acct.AuthStatus == "" {
+		acct.AuthStatus = AuthStatusOK
+	}
+	toSave, err := encryptAccountCredentials(ctx, s.platform, *acct)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(&toSave)
 	if err != nil {
 		return err
 	}
@@ -66,6 +79,9 @@ func (s *StoreAndSync) GetAccount(ctx context.Context, id string) (*LinkedAccoun
 	}
 	var acct LinkedAccount
 	if err := json.Unmarshal(raw, &acct); err != nil {
+		return nil, err
+	}
+	if err := decryptAccountCredentials(ctx, s.platform, &acct); err != nil {
 		return nil, err
 	}
 	return &acct, nil
@@ -95,6 +111,9 @@ func (s *StoreAndSync) ListAccounts(ctx context.Context, mailboxID int64) ([]Lin
 		}
 		var acct LinkedAccount
 		if err := json.Unmarshal(raw, &acct); err != nil {
+			continue
+		}
+		if err := decryptAccountCredentials(ctx, s.platform, &acct); err != nil {
 			continue
 		}
 		if mailboxID == 0 || acct.MailboxID == mailboxID {
@@ -156,85 +175,274 @@ func (s *StoreAndSync) PutCachedBody(ctx context.Context, cfg PluginConfig, acco
 	_ = s.platform.KVPut(ctx, bodyKVKey(accountID, nativeID), raw, ttl)
 }
 
+func (s *StoreAndSync) GetCachedRawBody(ctx context.Context, accountID, nativeID string) ([]byte, bool) {
+	raw, ok, err := s.platform.KVGet(ctx, rawBodyKVKey(accountID, nativeID))
+	if err != nil || !ok || len(raw) == 0 {
+		return nil, false
+	}
+	return raw, true
+}
+
+func (s *StoreAndSync) PutCachedRawBody(ctx context.Context, cfg PluginConfig, accountID, nativeID string, raw []byte) {
+	if len(raw) == 0 || len(raw) > MaxAttachmentBytes {
+		return
+	}
+	ttl := cfg.BodyCacheTTLSeconds
+	if ttl <= 0 {
+		ttl = DefaultBodyCacheTTLSec
+	}
+	_ = s.platform.KVPut(ctx, rawBodyKVKey(accountID, nativeID), raw, ttl)
+}
+
+func (s *StoreAndSync) UpdateLocalReadState(ctx context.Context, accountID string, ids []string, read bool) {
+	idSet := toStringSet(ids)
+	if len(idSet) == 0 {
+		return
+	}
+	s.mutateAccountIndexes(ctx, accountID, func(msgs []MessageSummary) []MessageSummary {
+		for i := range msgs {
+			if _, ok := idSet[msgs[i].ProviderNativeID]; ok {
+				msgs[i].Read = read
+			}
+		}
+		return msgs
+	})
+	for id := range idSet {
+		if detail, ok := s.GetCachedBody(ctx, accountID, id); ok {
+			detail.Read = read
+			if raw, err := json.Marshal(detail); err == nil {
+				_ = s.platform.KVPut(ctx, bodyKVKey(accountID, id), raw, DefaultBodyCacheTTLSec)
+			}
+		}
+	}
+}
+
+func (s *StoreAndSync) UpdateLocalStarredState(ctx context.Context, accountID string, ids []string, starred bool) {
+	idSet := toStringSet(ids)
+	if len(idSet) == 0 {
+		return
+	}
+	s.mutateAccountIndexes(ctx, accountID, func(msgs []MessageSummary) []MessageSummary {
+		for i := range msgs {
+			if _, ok := idSet[msgs[i].ProviderNativeID]; ok {
+				msgs[i].Starred = starred
+			}
+		}
+		return msgs
+	})
+	for id := range idSet {
+		if detail, ok := s.GetCachedBody(ctx, accountID, id); ok {
+			detail.Starred = starred
+			if raw, err := json.Marshal(detail); err == nil {
+				_ = s.platform.KVPut(ctx, bodyKVKey(accountID, id), raw, DefaultBodyCacheTTLSec)
+			}
+		}
+	}
+}
+
+func (s *StoreAndSync) DeleteLocalIndexedMessages(ctx context.Context, accountID string, ids []string) {
+	idSet := toStringSet(ids)
+	if len(idSet) == 0 {
+		return
+	}
+	s.mutateAccountIndexes(ctx, accountID, func(msgs []MessageSummary) []MessageSummary {
+		out := msgs[:0]
+		for _, m := range msgs {
+			if _, del := idSet[m.ProviderNativeID]; !del {
+				out = append(out, m)
+			}
+		}
+		return out
+	})
+	for id := range idSet {
+		_ = s.platform.KVDelete(ctx, bodyKVKey(accountID, id))
+		_ = s.platform.KVDelete(ctx, rawBodyKVKey(accountID, id))
+	}
+}
+
+func (s *StoreAndSync) mutateAccountIndexes(ctx context.Context, accountID string, fn func([]MessageSummary) []MessageSummary) {
+	keys, err := s.platform.KVList(ctx, kvIndexPrefix+accountID+":", 100)
+	if err != nil {
+		return
+	}
+	for _, k := range keys {
+		raw, ok, err := s.platform.KVGet(ctx, k)
+		if err != nil || !ok || len(raw) == 0 {
+			continue
+		}
+		var msgs []MessageSummary
+		if err := json.Unmarshal(raw, &msgs); err != nil {
+			continue
+		}
+		updated := fn(msgs)
+		if encoded, err := json.Marshal(updated); err == nil {
+			_ = s.platform.KVPut(ctx, k, encoded, 0)
+		}
+	}
+}
+
+func toStringSet(items []string) map[string]struct{} {
+	out := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if item != "" {
+			out[item] = struct{}{}
+		}
+	}
+	return out
+}
+
 func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *LinkedAccount) (int, error) {
 	if !acct.Enabled {
 		return 0, nil
 	}
 	if err := s.ensureFreshToken(ctx, cfg, acct); err != nil {
-		acct.LastError = err.Error()
-		_ = s.SaveAccount(ctx, acct)
+		s.recordSyncFailure(ctx, acct, err)
 		return 0, err
 	}
 
-	folder := "INBOX"
-	var cur SyncCursorState
-	if rawCur, ok, err := s.platform.KVGet(ctx, cursorKVKey(acct.ID, folder)); err == nil && ok {
-		_ = json.Unmarshal(rawCur, &cur)
-	}
+	folders := collectSyncFolders(acct.SyncFolders)
+	maxIndexed := cfg.EffectiveMaxIndexedMessagesPerFolder()
+	totalSynced := 0
 
-	var (
-		newMsgs   []MessageSummary
-		deletedID []string
-		nextCur   SyncCursorState
-		syncErr   error
-	)
-	switch acct.Provider {
-	case ProviderGmail:
-		gc := NewGmailClient(s.platform, "", acct.AccessToken)
-		var nextHist string
-		newMsgs, deletedID, nextHist, syncErr = gc.SyncDelta(ctx, cur.Cursor, 50)
-		nextCur = SyncCursorState{Folder: folder, Cursor: nextHist, UpdatedUnix: s.platform.NowUnix()}
-	case ProviderMSGraph:
-		mc := NewMSGraphClient(s.platform, "", acct.AccessToken)
-		var nextLink string
-		newMsgs, deletedID, nextLink, syncErr = mc.SyncDelta(ctx, "Inbox", cur.Cursor, 50)
-		nextCur = SyncCursorState{Folder: folder, Cursor: nextLink, UpdatedUnix: s.platform.NowUnix()}
-	case ProviderGenericIMAPSMTP:
-		ic := NewIMAPSMTPClient(s.platform, *acct)
-		newMsgs, nextCur, syncErr = ic.SyncDelta(ctx, folder, cur, 50)
-	default:
-		return 0, fmt.Errorf("unsupported provider %q", acct.Provider)
-	}
+	for _, folder := range folders {
+		var cur SyncCursorState
+		if rawCur, ok, err := s.platform.KVGet(ctx, cursorKVKey(acct.ID, folder)); err == nil && ok {
+			_ = json.Unmarshal(rawCur, &cur)
+		}
 
-	if syncErr != nil {
-		acct.LastError = syncErr.Error()
-		_ = s.SaveAccount(ctx, acct)
-		return 0, syncErr
-	}
+		var (
+			newMsgs   []MessageSummary
+			deletedID []string
+			nextCur   SyncCursorState
+			syncErr   error
+		)
+		switch acct.Provider {
+		case ProviderGmail:
+			gc := NewGmailClient(s.platform, "", acct.AccessToken)
+			var nextHist string
+			newMsgs, deletedID, nextHist, syncErr = gc.SyncDelta(ctx, folder, cur.Cursor, 50)
+			nextCur = SyncCursorState{Folder: folder, Cursor: nextHist, UpdatedUnix: s.platform.NowUnix()}
+		case ProviderMSGraph:
+			mc := NewMSGraphClient(s.platform, "", acct.AccessToken)
+			msFolder := folder
+			if strings.EqualFold(folder, "INBOX") {
+				msFolder = "Inbox"
+			}
+			var nextLink string
+			newMsgs, deletedID, nextLink, syncErr = mc.SyncDelta(ctx, msFolder, cur.Cursor, 50)
+			nextCur = SyncCursorState{Folder: folder, Cursor: nextLink, UpdatedUnix: s.platform.NowUnix()}
+		case ProviderGenericIMAPSMTP:
+			ic := NewIMAPSMTPClient(s.platform, *acct)
+			newMsgs, nextCur, syncErr = ic.SyncDelta(ctx, folder, cur, 50)
+		default:
+			return 0, fmt.Errorf("unsupported provider %q", acct.Provider)
+		}
 
-	// Merge into indexed summaries in KV.
-	existing := s.loadIndexedMessages(ctx, acct.ID, folder)
-	byID := make(map[string]MessageSummary, len(existing)+len(newMsgs))
-	for _, m := range existing {
-		byID[m.ProviderNativeID] = m
-	}
-	for _, delID := range deletedID {
-		delete(byID, delID)
-	}
-	for _, m := range newMsgs {
-		byID[m.ProviderNativeID] = m
-	}
+		if syncErr != nil {
+			s.recordSyncFailure(ctx, acct, syncErr)
+			return totalSynced, syncErr
+		}
 
-	merged := make([]MessageSummary, 0, len(byID))
-	for _, m := range byID {
-		merged = append(merged, m)
-	}
-	sort.Slice(merged, func(i, j int) bool {
-		return msgSortUnix(merged[i]) > msgSortUnix(merged[j])
-	})
-	if len(merged) > 200 {
-		merged = merged[:200]
-	}
+		// Merge into indexed summaries in KV.
+		existing := s.loadIndexedMessages(ctx, acct.ID, folder)
+		byID := make(map[string]MessageSummary, len(existing)+len(newMsgs))
+		for _, m := range existing {
+			byID[m.ProviderNativeID] = m
+		}
+		for _, delID := range deletedID {
+			delete(byID, delID)
+		}
+		for _, m := range newMsgs {
+			byID[m.ProviderNativeID] = m
+		}
 
-	rawIdx, _ := json.Marshal(merged)
-	_ = s.platform.KVPut(ctx, indexKVKey(acct.ID, folder), rawIdx, 0)
-	rawCur, _ := json.Marshal(nextCur)
-	_ = s.platform.KVPut(ctx, cursorKVKey(acct.ID, folder), rawCur, 0)
+		merged := make([]MessageSummary, 0, len(byID))
+		for _, m := range byID {
+			merged = append(merged, m)
+		}
+		sort.Slice(merged, func(i, j int) bool {
+			return msgSortUnix(merged[i]) > msgSortUnix(merged[j])
+		})
+		if len(merged) > maxIndexed {
+			merged = merged[:maxIndexed]
+		}
+
+		rawIdx, _ := json.Marshal(merged)
+		_ = s.platform.KVPut(ctx, indexKVKey(acct.ID, folder), rawIdx, 0)
+		rawCur, _ := json.Marshal(nextCur)
+		_ = s.platform.KVPut(ctx, cursorKVKey(acct.ID, folder), rawCur, 0)
+		totalSynced += len(newMsgs)
+	}
 
 	acct.LastSyncUnix = s.platform.NowUnix()
 	acct.LastError = ""
+	acct.AuthStatus = AuthStatusOK
+	acct.ConsecutiveFailures = 0
+	acct.NextRetryUnix = 0
 	_ = s.SaveAccount(ctx, acct)
-	return len(newMsgs), nil
+	return totalSynced, nil
+}
+
+func collectSyncFolders(extra []string) []string {
+	seen := map[string]struct{}{"INBOX": {}}
+	out := []string{"INBOX"}
+	for _, f := range extra {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if _, ok := seen[f]; ok {
+			continue
+		}
+		seen[f] = struct{}{}
+		out = append(out, f)
+	}
+	return out
+}
+
+func (s *StoreAndSync) recordSyncFailure(ctx context.Context, acct *LinkedAccount, err error) {
+	acct.LastError = err.Error()
+	acct.ConsecutiveFailures++
+	if isAuthError(err) {
+		acct.AuthStatus = AuthStatusReauthRequired
+		acct.NextRetryUnix = 0
+	} else {
+		acct.AuthStatus = AuthStatusError
+		shift := acct.ConsecutiveFailures - 1
+		if shift < 0 {
+			shift = 0
+		} else if shift > 10 {
+			shift = 10
+		}
+		backoff := int64(300) << shift
+		if backoff > 6*3600 {
+			backoff = 6 * 3600
+		}
+		acct.NextRetryUnix = s.platform.NowUnix() + backoff
+	}
+	_ = s.SaveAccount(ctx, acct)
+}
+
+func isAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"status 401",
+		"status 403",
+		"401 unauthorized",
+		"403 forbidden",
+		"invalid_grant",
+		"authenticationfailed",
+		"login failed",
+		"invalid credentials",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *StoreAndSync) loadIndexedMessages(ctx context.Context, accountID, folder string) []MessageSummary {
@@ -247,15 +455,23 @@ func (s *StoreAndSync) loadIndexedMessages(ctx context.Context, accountID, folde
 	return out
 }
 
-func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (int, int) {
+func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synced, failed, skipped int) {
 	accts, err := s.ListAccounts(ctx, 0)
 	if err != nil {
-		return 0, 1
+		return 0, 1, 0
 	}
-	synced := 0
-	failed := 0
+	now := s.platform.NowUnix()
 	for i := range accts {
 		if !accts[i].Enabled {
+			skipped++
+			continue
+		}
+		if accts[i].AuthStatus == AuthStatusReauthRequired {
+			skipped++
+			continue
+		}
+		if accts[i].NextRetryUnix > 0 && now < accts[i].NextRetryUnix {
+			skipped++
 			continue
 		}
 		if _, err := s.SyncAccount(ctx, cfg, &accts[i]); err != nil {
@@ -264,23 +480,26 @@ func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (int, 
 		}
 		synced++
 	}
-	return synced, failed
+	return synced, failed, skipped
 }
 
-func (s *StoreAndSync) UnifiedInbox(ctx context.Context, mailboxID int64, folder, query string, limit, offset int) (*UnifiedInboxResult, error) {
+func (s *StoreAndSync) UnifiedInbox(ctx context.Context, mailboxID int64, opts UnifiedInboxQuery) (*UnifiedInboxResult, error) {
+	limit := opts.Limit
 	if limit <= 0 {
 		limit = DefaultUnifiedInboxLimit
 	}
 	if limit > MaxUnifiedInboxLimit {
 		limit = MaxUnifiedInboxLimit
 	}
+	offset := opts.Offset
 	if offset < 0 {
 		offset = 0
 	}
+	folder := opts.Folder
 	if folder == "" {
 		folder = "INBOX"
 	}
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := strings.ToLower(strings.TrimSpace(opts.Query))
 
 	accts, err := s.ListAccounts(ctx, mailboxID)
 	if err != nil {
@@ -291,8 +510,17 @@ func (s *StoreAndSync) UnifiedInbox(ctx context.Context, mailboxID int64, folder
 		if !acct.Enabled {
 			continue
 		}
+		if opts.AccountID != "" && acct.ID != opts.AccountID {
+			continue
+		}
 		msgs := s.loadIndexedMessages(ctx, acct.ID, folder)
 		for _, m := range msgs {
+			if opts.UnreadOnly && m.Read {
+				continue
+			}
+			if opts.StarredOnly && !m.Starred {
+				continue
+			}
 			if q != "" && !matchesQuery(m, q) {
 				continue
 			}

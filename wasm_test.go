@@ -82,7 +82,7 @@ func TestManifestV2Valid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseManifest: %v", err)
 	}
-	if m.ID != "external-mail" || m.Publisher != "urmail-official" || m.MinHostVersion != "1.0.0" {
+	if m.ID != "external-mail" || m.Version != "1.1.0" || m.Publisher != "urmail-official" || m.MinHostVersion != "1.0.0" {
 		t.Fatalf("unexpected manifest identity: %+v", m)
 	}
 	if m.Wasm == nil || m.Wasm.MemoryMaxMB != 64 || m.Wasm.CallTimeoutMS != 60000 || m.Wasm.MaxInstances != 8 {
@@ -217,8 +217,14 @@ func TestWASMCompileAndHostLoad(t *testing.T) {
 		return resp.Status, parsed
 	}
 
+	// 0. Status endpoint
+	st, statusBody := callHTTP("GET", "/v1/external/status", "", nil)
+	if st != 200 || statusBody["enabled"] != true || statusBody["allow_user_binding"] != true {
+		t.Fatalf("GET /v1/external/status failed: %d %v", st, statusBody)
+	}
+
 	// 1. BYO OAuth App setup + Start + Callback (Gmail)
-	st, _ := callHTTP("PUT", "/v1/external/oauth/apps", "", map[string]any{
+	st, _ = callHTTP("PUT", "/v1/external/oauth/apps", "", map[string]any{
 		"provider":      "gmail",
 		"client_id":     "cid-1",
 		"client_secret": "csec-1",

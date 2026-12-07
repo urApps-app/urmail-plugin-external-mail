@@ -89,30 +89,38 @@ func (c *IMAPSMTPClient) ListMessages(ctx context.Context, folder string, limit,
 	return out, resp.Total, nil
 }
 
-func (c *IMAPSMTPClient) GetMessage(ctx context.Context, nativeID string) (*MessageDetail, error) {
+func (c *IMAPSMTPClient) FetchRawMessage(ctx context.Context, nativeID string) ([]byte, MessageSummary, error) {
 	folder, uid, err := parseIMAPNativeID(nativeID)
 	if err != nil {
-		return nil, err
+		return nil, MessageSummary{}, err
 	}
 	req := c.baseIMAPReq("fetch_body")
 	req.Folder = folder
 	req.UID = uid
 	resp, err := c.platform.MailIMAPOp(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, MessageSummary{}, err
 	}
 	if !resp.OK {
-		return nil, errors.New(resp.Error)
+		return nil, MessageSummary{}, errors.New(resp.Error)
 	}
 	raw, err := decodeB64(resp.BodyB64)
 	if err != nil {
-		return nil, err
+		return nil, MessageSummary{}, err
 	}
 	var summary MessageSummary
 	if len(resp.Messages) > 0 {
 		summary = imapMsgToSummary(folder, resp.Messages[0])
 	} else {
 		summary = MessageSummary{ProviderNativeID: nativeID, FolderLabels: []string{folder}}
+	}
+	return raw, summary, nil
+}
+
+func (c *IMAPSMTPClient) GetMessage(ctx context.Context, nativeID string) (*MessageDetail, error) {
+	raw, summary, err := c.FetchRawMessage(ctx, nativeID)
+	if err != nil {
+		return nil, err
 	}
 	detail := parseRawRFC2822Detail(raw, summary)
 	return &detail, nil
@@ -125,6 +133,24 @@ func (c *IMAPSMTPClient) MarkRead(ctx context.Context, nativeIDs []string, read 
 		req.Folder = folder
 		req.UIDs = uids
 		req.Read = read
+		resp, err := c.platform.MailIMAPOp(ctx, req)
+		if err != nil {
+			return err
+		}
+		if !resp.OK {
+			return errors.New(resp.Error)
+		}
+	}
+	return nil
+}
+
+func (c *IMAPSMTPClient) MarkStarred(ctx context.Context, nativeIDs []string, starred bool) error {
+	byFolder := groupIMAPNativeIDs(nativeIDs)
+	for folder, uids := range byFolder {
+		req := c.baseIMAPReq("set_starred")
+		req.Folder = folder
+		req.UIDs = uids
+		req.Starred = starred
 		resp, err := c.platform.MailIMAPOp(ctx, req)
 		if err != nil {
 			return err
@@ -166,6 +192,17 @@ func (c *IMAPSMTPClient) SendMessage(ctx context.Context, from string, sendReq S
 		authMethod = "xoauth2"
 	}
 	rawMIME := buildRFC2822Message(from, sendReq)
+	var smtpAtts []plugingo.SMTPAttachment
+	if len(sendReq.Attachments) > 0 {
+		smtpAtts = make([]plugingo.SMTPAttachment, 0, len(sendReq.Attachments))
+		for _, a := range sendReq.Attachments {
+			smtpAtts = append(smtpAtts, plugingo.SMTPAttachment{
+				Filename:    a.Filename,
+				ContentType: a.ContentType,
+				ContentB64:  a.ContentB64,
+			})
+		}
+	}
 	resp, err := c.platform.MailSMTPSend(ctx, plugingo.SMTPSendRequest{
 		Host:          c.acct.SMTPHost,
 		Port:          c.acct.SMTPPort,
@@ -178,6 +215,11 @@ func (c *IMAPSMTPClient) SendMessage(ctx context.Context, from string, sendReq S
 		To:            sendReq.To,
 		Cc:            sendReq.Cc,
 		Bcc:           sendReq.Bcc,
+		Subject:       sendReq.Subject,
+		TextBody:      sendReq.TextBody,
+		HTMLBody:      sendReq.HTMLBody,
+		InReplyTo:     sendReq.InReplyTo,
+		Attachments:   smtpAtts,
 		RawMessageB64: encodeB64(rawMIME),
 	})
 	if err != nil {
