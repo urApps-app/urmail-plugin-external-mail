@@ -7,24 +7,36 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: var(--vellum-surface, #ffffff);
-      --fg: var(--vellum-ink, #111827);
-      --muted: var(--vellum-ink-muted, #6b7280);
-      --border: var(--vellum-border, #e5e7eb);
-      --card: var(--vellum-surface-raised, #f9fafb);
-      --accent: var(--brand-primary, #2563eb);
-      --accent-fg: var(--brand-primary-fg, #ffffff);
-      --danger: var(--vellum-danger, #dc2626);
+      --bg: #ffffff;
+      --surface: #f8fafc;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #cbd5e1;
+      --cta: #2563eb;
+      --cta-fg: #ffffff;
+      --danger: #b91c1c;
     }
     @media (prefers-color-scheme: dark) {
-      :root {
+      :root:not([data-theme="light"]) {
         --bg: #0f172a;
-        --fg: #f8fafc;
-        --muted: #94a3b8;
-        --border: #1e293b;
-        --card: #1e293b;
-        --accent: #3b82f6;
+        --surface: #1e293b;
+        --ink: #f8fafc;
+        --muted: #cbd5e1;
+        --border: #475569;
+        --cta: #2563eb;
+        --cta-fg: #ffffff;
+        --danger: #f87171;
       }
+    }
+    :root[data-theme="dark"] {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --ink: #f8fafc;
+      --muted: #cbd5e1;
+      --border: #475569;
+      --cta: #2563eb;
+      --cta-fg: #ffffff;
+      --danger: #f87171;
     }
     * { box-sizing: border-box; }
     body {
@@ -34,27 +46,28 @@
       font-size: 14px;
       line-height: 1.5;
       background: var(--bg);
-      color: var(--fg);
+      color: var(--ink);
     }
     .card {
-      background: var(--card);
+      background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 14px;
       margin-bottom: 12px;
     }
-    h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
-    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; color: var(--ink); }
+    label { display: block; font-size: 12px; font-weight: 500; color: var(--ink); margin-bottom: 4px; }
     input, select {
       width: 100%;
       padding: 8px 10px;
       border: 1px solid var(--border);
       border-radius: 6px;
       background: var(--bg);
-      color: var(--fg);
+      color: var(--ink);
       font-size: 13px;
       margin-bottom: 10px;
     }
+    input::placeholder { color: var(--muted); opacity: 1; }
     .grid { display: grid; grid-template-columns: 1fr 120px; gap: 8px; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     button {
@@ -65,12 +78,12 @@
       font-weight: 500;
       cursor: pointer;
       background: var(--bg);
-      color: var(--fg);
+      color: var(--ink);
     }
     button.primary {
-      background: var(--accent);
-      color: var(--accent-fg);
-      border-color: var(--accent);
+      background: var(--cta);
+      color: var(--cta-fg);
+      border-color: var(--cta);
     }
     button.danger { color: var(--danger); }
     .acct-item {
@@ -81,6 +94,7 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       background: var(--bg);
+      color: var(--ink);
       margin-bottom: 8px;
     }
     .acct-meta { font-size: 12px; color: var(--muted); }
@@ -345,22 +359,33 @@
         }
       });
 
+      function applyThemeTokens(tokens) {
+        if (!tokens || typeof tokens !== "object") return;
+        const root = document.documentElement.style;
+        const setIfValid = (targetProp, value) => {
+          if (typeof value === "string" && value.trim() !== "") {
+            root.setProperty(targetProp, value.trim());
+          }
+        };
+        setIfValid("--bg", tokens["--vellum-ground"]);
+        setIfValid("--surface", tokens["--vellum-surface"]);
+        setIfValid("--ink", tokens["--vellum-ink"]);
+        setIfValid("--muted", tokens["--vellum-ink-secondary"] || tokens["--vellum-ink-muted"]);
+        setIfValid("--border", tokens["--vellum-border"]);
+        setIfValid("--cta", tokens["--vellum-cta"]);
+        setIfValid("--cta-fg", tokens["--vellum-cta-foreground"]);
+      }
+
       async function init() {
         try {
           const [ctx, tokens] = await Promise.all([
             bridge.getContext().catch(() => null),
             bridge.getThemeTokens().catch(() => null)
           ]);
-          if (tokens && typeof tokens === "object") {
-            for (const [prop, val] of Object.entries(tokens)) {
-              if (typeof val === "string") {
-                document.documentElement.style.setProperty(prop, val);
-              }
-            }
-          }
           if (ctx && ctx.theme_mode) {
             document.documentElement.dataset.theme = String(ctx.theme_mode);
           }
+          applyThemeTokens(tokens);
         } finally {
           await loadAll();
           notifyResize();
