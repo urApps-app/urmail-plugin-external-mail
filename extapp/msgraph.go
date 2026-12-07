@@ -286,6 +286,21 @@ func (m *MSGraphClient) GetAttachment(ctx context.Context, msgID, partID string)
 	}, nil
 }
 
+// GetProfileEmail returns the authenticated Microsoft Graph user's email address.
+func (m *MSGraphClient) GetProfileEmail(ctx context.Context) (string, error) {
+	var me struct {
+		Mail              string `json:"mail"`
+		UserPrincipalName string `json:"userPrincipalName"`
+	}
+	if err := m.doJSON(ctx, http.MethodGet, "/me", nil, &me); err != nil {
+		return "", err
+	}
+	if email := strings.TrimSpace(me.Mail); email != "" {
+		return email, nil
+	}
+	return strings.TrimSpace(me.UserPrincipalName), nil
+}
+
 func (m *MSGraphClient) DeleteMessages(ctx context.Context, ids []string) error {
 	for _, id := range ids {
 		if err := m.doJSON(ctx, http.MethodDelete, "/me/messages/"+url.PathEscape(id), nil, nil); err != nil {

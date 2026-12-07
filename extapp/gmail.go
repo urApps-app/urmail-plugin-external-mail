@@ -437,3 +437,14 @@ func extractGmailPayload(part *gmailMessagePart, detail *MessageDetail) {
 		extractGmailPayload(&part.Parts[i], detail)
 	}
 }
+
+// GetProfileEmail returns the authenticated Gmail user's email address.
+func (g *GmailClient) GetProfileEmail(ctx context.Context) (string, error) {
+	var prof struct {
+		EmailAddress string `json:"emailAddress"`
+	}
+	if err := g.doJSON(ctx, http.MethodGet, "/users/me/profile", nil, &prof); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(prof.EmailAddress), nil
+}

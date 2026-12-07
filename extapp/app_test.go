@@ -619,3 +619,40 @@ func TestGmailAndMSGraphStarAttachmentsAndSend(t *testing.T) {
 		t.Fatalf("msgraph send with attachment failed: st=%d hasAtt=%v", st, msSendHasAtt)
 	}
 }
+
+func TestOAuthCallbackPopulatesEmailAndInitialSync(t *testing.T) {
+	plat := newMockPlatform()
+	plat.configJSON = `{"plugin_id":"external-mail","config":{"google_enabled":true,"google_client_id":"cid-1","google_client_secret":"csec-1","google_redirect_uri":"https://box.urmail.cn/api/v1/oauth/external/callback"}}`
+	plat.httpHandler = func(req plugingo.OutboundHTTPRequest) (plugingo.OutboundHTTPResponse, error) {
+		jsonResp := func(v any) plugingo.OutboundHTTPResponse {
+			b, _ := json.Marshal(v)
+			return plugingo.OutboundHTTPResponse{Status: 200, BodyB64: encodeB64(b)}
+		}
+		switch req.URL {
+		case "https://oauth2.googleapis.com/token":
+			return jsonResp(map[string]any{"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 3600}), nil
+		case "https://gmail.googleapis.com/gmail/v1/users/me/profile":
+			return jsonResp(map[string]any{"emailAddress": "alice@gmail.com", "historyId": "100"}), nil
+		case "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=50&q=in%3AINBOX":
+			return jsonResp(map[string]any{"messages": []any{}}), nil
+		default:
+			return plugingo.OutboundHTTPResponse{Status: 404}, nil
+		}
+	}
+	p, _ := NewWASMPlugin(plat)
+
+	st, startRes := callPluginHTTP(t, p, http.MethodPost, "/v1/external/oauth/start", "", "1", map[string]any{"provider": "gmail"})
+	if st != 200 {
+		t.Fatalf("oauth start failed: %d %v", st, startRes)
+	}
+	state, _ := startRes["state"].(string)
+
+	st, cbRes := callPluginHTTP(t, p, http.MethodPost, "/v1/external/oauth/callback", "", "1", map[string]any{"code": "auth-code-1", "state": state})
+	if st != 200 {
+		t.Fatalf("oauth callback failed: %d %v", st, cbRes)
+	}
+	acct, _ := cbRes["account"].(map[string]any)
+	if acct["email"] != "alice@gmail.com" {
+		t.Fatalf("expected account email alice@gmail.com, got %v", acct["email"])
+	}
+}

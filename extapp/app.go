@@ -144,9 +144,19 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 			RefreshToken:     tok.RefreshToken,
 			TokenExpiresUnix: p.platform.NowUnix() + tok.ExpiresIn,
 		}
+		if st.Provider == ProviderGmail {
+			if email, profErr := NewGmailClient(p.platform, "", tok.AccessToken).GetProfileEmail(ctx); profErr == nil && email != "" {
+				acct.Email = email
+			}
+		} else if st.Provider == ProviderMSGraph {
+			if email, profErr := NewMSGraphClient(p.platform, "", tok.AccessToken).GetProfileEmail(ctx); profErr == nil && email != "" {
+				acct.Email = email
+			}
+		}
 		if err := p.sync.SaveAccount(ctx, &acct); err != nil {
 			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		}
+		_, _ = p.sync.SyncAccount(ctx, cfg, &acct)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": acct.Redact()})
 
 	case method == http.MethodGet && path == "/v1/external/accounts":

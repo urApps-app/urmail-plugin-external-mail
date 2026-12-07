@@ -173,7 +173,9 @@ func TestWASMCompileAndHostLoad(t *testing.T) {
 				case r.URL.Host == "gmail.googleapis.com" && strings.HasPrefix(r.URL.Path, "/gmail/v1/users/me/messages/gm-1"):
 					return jsonHTTPResp(http.StatusOK, `{"id":"gm-1","threadId":"th-1","labelIds":["INBOX","UNREAD"],"snippet":"Hi Gmail","internalDate":"1700000000000","payload":{"headers":[{"name":"Subject","value":"Gmail Hello"},{"name":"From","value":"boss@gmail.com"}]}}`), nil
 				case r.URL.Host == "gmail.googleapis.com" && r.URL.Path == "/gmail/v1/users/me/profile":
-					return jsonHTTPResp(http.StatusOK, `{"historyId":"101"}`), nil
+					return jsonHTTPResp(http.StatusOK, `{"emailAddress":"wasm@gmail.com","historyId":"101"}`), nil
+				case r.URL.Host == "gmail.googleapis.com" && r.URL.Path == "/gmail/v1/users/me/history":
+					return jsonHTTPResp(http.StatusOK, `{"history":[{"messagesAdded":[{"message":{"id":"gm-1"}}]}],"historyId":"102"}`), nil
 				case r.URL.Host == "graph.microsoft.com" && strings.HasPrefix(r.URL.Path, "/v1.0/me/mailFolders"):
 					return jsonHTTPResp(http.StatusOK, `{"value":[{"id":"inbox-id","displayName":"Inbox","totalItemCount":1,"unreadItemCount":0}]}`), nil
 				default:
