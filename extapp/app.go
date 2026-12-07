@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -324,10 +325,34 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 				if end > total {
 					end = total
 				}
+				pageMsgs := indexed[start:end]
+				reportedTotal := total
+				if cachedFolders, ok := p.sync.GetCachedFolders(ctx, acct.ID); ok {
+					for _, cf := range cachedFolders {
+						if cf.ID == idxFolder || (strings.EqualFold(idxFolder, "INBOX") && strings.EqualFold(cf.ID, "INBOX")) {
+							if cf.TotalCount > reportedTotal {
+								reportedTotal = cf.TotalCount
+							}
+							break
+						}
+					}
+				}
+				nextCursor := ""
+				if acct.Provider == ProviderGenericIMAPSMTP && len(pageMsgs) > 0 && (reportedTotal > end || len(pageMsgs) >= limit) {
+					var oldestUnix int64
+					for _, m := range pageMsgs {
+						if ts := msgSortUnix(m); ts > 0 && (oldestUnix == 0 || ts < oldestUnix) {
+							oldestUnix = ts
+						}
+					}
+					if oldestUnix > 0 {
+						nextCursor = fmt.Sprintf("before:%d", oldestUnix)
+					}
+				}
 				return jsonMarshalResponse(http.StatusOK, map[string]any{
-					"messages":    indexed[start:end],
-					"next_cursor": "",
-					"total":       total,
+					"messages":    pageMsgs,
+					"next_cursor": nextCursor,
+					"total":       reportedTotal,
 					"cached":      true,
 				})
 			}
@@ -482,8 +507,7 @@ func (p *WASMPlugin) listAccountMessages(ctx context.Context, acct *LinkedAccoun
 		msgs, next, err := NewMSGraphClient(p.platform, "", acct.AccessToken).ListMessages(ctx, folder, q, cursor, limit)
 		return msgs, next, len(msgs), err
 	default:
-		msgs, total, err := NewIMAPSMTPClient(p.platform, *acct).ListMessages(ctx, folder, limit, offset)
-		return msgs, "", total, err
+		return NewIMAPSMTPClient(p.platform, *acct).ListMessages(ctx, folder, cursor, limit, offset)
 	}
 }
 

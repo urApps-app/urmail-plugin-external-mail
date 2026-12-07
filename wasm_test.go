@@ -82,7 +82,7 @@ func TestManifestV2Valid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseManifest: %v", err)
 	}
-	if m.ID != "external-mail" || m.Version != "1.1.0" || m.Publisher != "urmail-official" || m.MinHostVersion != "1.0.0" {
+	if m.ID != "external-mail" || m.Version != "1.1.2" || m.Publisher != "urmail-official" || m.MinHostVersion != "1.0.0" {
 		t.Fatalf("unexpected manifest identity: %+v", m)
 	}
 	if m.Wasm == nil || m.Wasm.MemoryMaxMB != 64 || m.Wasm.CallTimeoutMS != 60000 || m.Wasm.MaxInstances != 8 {

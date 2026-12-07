@@ -104,7 +104,7 @@ func extractIMAPSpecialUse(flags []string) string {
 	return ""
 }
 
-func (c *IMAPSMTPClient) ListMessages(ctx context.Context, folder string, limit, offset int) ([]MessageSummary, int, error) {
+func (c *IMAPSMTPClient) ListMessages(ctx context.Context, folder, cursor string, limit, offset int) ([]MessageSummary, string, int, error) {
 	if folder == "" {
 		folder = "INBOX"
 	}
@@ -112,18 +112,32 @@ func (c *IMAPSMTPClient) ListMessages(ctx context.Context, folder string, limit,
 	req.Folder = folder
 	req.Limit = limit
 	req.Offset = offset
+	if strings.HasPrefix(cursor, "before:") {
+		if ts, err := strconv.ParseInt(strings.TrimPrefix(cursor, "before:"), 10, 64); err == nil && ts > 0 {
+			req.BeforeUnix = ts
+		}
+	}
 	resp, err := c.platform.MailIMAPOp(ctx, req)
 	if err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
 	if !resp.OK {
-		return nil, 0, errors.New(resp.Error)
+		return nil, "", 0, errors.New(resp.Error)
 	}
 	out := make([]MessageSummary, 0, len(resp.Messages))
+	var oldestUnix int64
 	for _, m := range resp.Messages {
-		out = append(out, imapMsgToSummary(folder, m))
+		sum := imapMsgToSummary(folder, m)
+		if ts := msgSortUnix(sum); ts > 0 && (oldestUnix == 0 || ts < oldestUnix) {
+			oldestUnix = ts
+		}
+		out = append(out, sum)
 	}
-	return out, resp.Total, nil
+	var nextCursor string
+	if len(out) >= limit && oldestUnix > 0 && (req.BeforeUnix == 0 || oldestUnix < req.BeforeUnix) {
+		nextCursor = fmt.Sprintf("before:%d", oldestUnix)
+	}
+	return out, nextCursor, resp.Total, nil
 }
 
 func (c *IMAPSMTPClient) FetchRawMessage(ctx context.Context, nativeID string) ([]byte, MessageSummary, error) {

@@ -904,3 +904,55 @@ func TestStoreAndSyncNormalizesLegacyCachedEntries(t *testing.T) {
 		t.Fatalf("expected normalized cached folders, got %+v (ok=%v)", folders, ok)
 	}
 }
+
+func TestIMAPListMessagesDateCursorPagination(t *testing.T) {
+	plat := newMockPlatform()
+	var seenBefore []int64
+	plat.imapHandler = func(req plugingo.IMAPOpRequest) (plugingo.IMAPOpResponse, error) {
+		if req.Op == "fetch_headers" {
+			seenBefore = append(seenBefore, req.BeforeUnix)
+			if req.BeforeUnix == 0 {
+				return plugingo.IMAPOpResponse{
+					OK:    true,
+					Total: 100,
+					Messages: []plugingo.IMAPMessage{
+						{UID: 10, Subject: "Newer", InternalDate: "2026-12-06T10:00:00Z"},
+						{UID: 9, Subject: "Mid", InternalDate: "2026-12-01T08:00:00Z"},
+					},
+				}, nil
+			}
+			return plugingo.IMAPOpResponse{
+				OK:    true,
+				Total: 100,
+				Messages: []plugingo.IMAPMessage{
+					{UID: 8, Subject: "Older", InternalDate: "2026-11-20T05:00:00Z"},
+				},
+			}, nil
+		}
+		return plugingo.IMAPOpResponse{OK: true}, nil
+	}
+
+	client := NewIMAPSMTPClient(plat, LinkedAccount{
+		Provider: ProviderGenericIMAPSMTP,
+		Email:    "55219241@qq.com",
+		IMAPHost: "imap.qq.com",
+	})
+	msgs1, nextCur1, total1, err := client.ListMessages(context.Background(), "INBOX", "", 2, 0)
+	if err != nil {
+		t.Fatalf("page 1 failed: %v", err)
+	}
+	if len(msgs1) != 2 || total1 != 100 || !strings.HasPrefix(nextCur1, "before:") {
+		t.Fatalf("unexpected page 1 result: len=%d total=%d nextCur=%q", len(msgs1), total1, nextCur1)
+	}
+
+	msgs2, nextCur2, _, err := client.ListMessages(context.Background(), "INBOX", nextCur1, 2, 0)
+	if err != nil {
+		t.Fatalf("page 2 failed: %v", err)
+	}
+	if len(msgs2) != 1 || msgs2[0].Subject != "Older" || nextCur2 != "" {
+		t.Fatalf("unexpected page 2 result: msgs=%+v nextCur=%q", msgs2, nextCur2)
+	}
+	if len(seenBefore) != 2 || seenBefore[0] != 0 || seenBefore[1] == 0 {
+		t.Fatalf("expected BeforeUnix [0, >0], got %v", seenBefore)
+	}
+}
