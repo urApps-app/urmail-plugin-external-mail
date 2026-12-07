@@ -13,14 +13,15 @@ import (
 )
 
 const (
-	kvAccountPrefix     = "acct:"
-	kvCursorPrefix      = "cursor:"
-	kvIndexPrefix       = "idx:"
-	kvBodyPrefix        = "body:"
-	kvRawBodyPrefix     = "raw:"
-	kvFolderCachePrefix = "fcache:"
-	kvFoldersListPrefix = "flist:"
-	folderCacheTTLSec   = 180
+	kvAccountPrefix         = "acct:"
+	kvMailboxAccountsPrefix = "mb_accts:"
+	kvCursorPrefix          = "cursor:"
+	kvIndexPrefix           = "idx:"
+	kvBodyPrefix            = "body:"
+	kvRawBodyPrefix         = "raw:"
+	kvFolderCachePrefix     = "fcache:"
+	kvFoldersListPrefix     = "flist:"
+	folderCacheTTLSec       = 180
 )
 
 // StoreAndSync manages KV-persisted linked accounts, incremental sync state,
@@ -36,6 +37,10 @@ func NewStoreAndSync(platform Platform, oauth *BYOOAuthManager) *StoreAndSync {
 
 func accountKVKey(id string) string {
 	return kvAccountPrefix + id
+}
+
+func mailboxAccountsKVKey(mailboxID int64) string {
+	return fmt.Sprintf("%s%d", kvMailboxAccountsPrefix, mailboxID)
 }
 
 func cursorKVKey(id, folder string) string {
@@ -154,7 +159,83 @@ func (s *StoreAndSync) SaveAccount(ctx context.Context, acct *LinkedAccount) err
 	if err != nil {
 		return err
 	}
-	return s.platform.KVPut(ctx, accountKVKey(acct.ID), raw, 0)
+	if err := s.platform.KVPut(ctx, accountKVKey(acct.ID), raw, 0); err != nil {
+		return err
+	}
+	if acct.MailboxID > 0 {
+		return s.addAccountToMailboxIndex(ctx, acct.MailboxID, acct.ID)
+	}
+	return nil
+}
+
+func (s *StoreAndSync) loadMailboxAccountIndex(ctx context.Context, mailboxID int64) ([]string, bool, error) {
+	raw, ok, err := s.platform.KVGet(ctx, mailboxAccountsKVKey(mailboxID))
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	var ids []string
+	if err := json.Unmarshal(raw, &ids); err != nil {
+		return nil, false, err
+	}
+	return ids, true, nil
+}
+
+func (s *StoreAndSync) saveMailboxAccountIndex(ctx context.Context, mailboxID int64, ids []string) error {
+	if ids == nil {
+		ids = []string{}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	return s.platform.KVPut(ctx, mailboxAccountsKVKey(mailboxID), raw, 0)
+}
+
+func (s *StoreAndSync) addAccountToMailboxIndex(ctx context.Context, mailboxID int64, id string) error {
+	ids, ok, err := s.loadMailboxAccountIndex(ctx, mailboxID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// Migrate any existing accounts for this mailbox before adding the new ID.
+		existing, err := s.scanAccountsForMailbox(ctx, mailboxID)
+		if err == nil {
+			for _, a := range existing {
+				ids = append(ids, a.ID)
+			}
+		}
+	}
+	for _, existingID := range ids {
+		if existingID == id {
+			return s.saveMailboxAccountIndex(ctx, mailboxID, ids)
+		}
+	}
+	ids = append(ids, id)
+	return s.saveMailboxAccountIndex(ctx, mailboxID, ids)
+}
+
+func (s *StoreAndSync) removeAccountFromMailboxIndex(ctx context.Context, mailboxID int64, id string) error {
+	ids, ok, err := s.loadMailboxAccountIndex(ctx, mailboxID)
+	if err != nil || !ok {
+		return err
+	}
+	filtered := make([]string, 0, len(ids))
+	for _, existingID := range ids {
+		if existingID != id {
+			filtered = append(filtered, existingID)
+		}
+	}
+	return s.saveMailboxAccountIndex(ctx, mailboxID, filtered)
+}
+
+func (s *StoreAndSync) deleteKeysByPrefix(ctx context.Context, prefix string, limit int) {
+	keys, err := s.platform.KVList(ctx, prefix, limit)
+	if err != nil {
+		return
+	}
+	for _, k := range keys {
+		_ = s.platform.KVDelete(ctx, k)
+	}
 }
 
 func (s *StoreAndSync) GetAccount(ctx context.Context, id string) (*LinkedAccount, error) {
@@ -183,11 +264,21 @@ func (s *StoreAndSync) DeleteAccount(ctx context.Context, mailboxID int64, id st
 	if acct.MailboxID != mailboxID {
 		return fmt.Errorf("forbidden account access")
 	}
-	return s.platform.KVDelete(ctx, accountKVKey(id))
+	if err := s.platform.KVDelete(ctx, accountKVKey(id)); err != nil {
+		return err
+	}
+	_ = s.removeAccountFromMailboxIndex(ctx, mailboxID, id)
+	_ = s.platform.KVDelete(ctx, foldersListKVKey(id))
+	s.deleteKeysByPrefix(ctx, kvFolderCachePrefix+id+":", 1000)
+	s.deleteKeysByPrefix(ctx, kvIndexPrefix+id+":", 1000)
+	s.deleteKeysByPrefix(ctx, kvCursorPrefix+id+":", 1000)
+	s.deleteKeysByPrefix(ctx, kvBodyPrefix+id+":", 5000)
+	s.deleteKeysByPrefix(ctx, kvRawBodyPrefix+id+":", 5000)
+	return nil
 }
 
-func (s *StoreAndSync) ListAccounts(ctx context.Context, mailboxID int64) ([]LinkedAccount, error) {
-	keys, err := s.platform.KVList(ctx, kvAccountPrefix, 500)
+func (s *StoreAndSync) scanAccountsForMailbox(ctx context.Context, mailboxID int64) ([]LinkedAccount, error) {
+	keys, err := s.platform.KVList(ctx, kvAccountPrefix, 5000)
 	if err != nil {
 		return nil, err
 	}
@@ -206,6 +297,39 @@ func (s *StoreAndSync) ListAccounts(ctx context.Context, mailboxID int64) ([]Lin
 		}
 		if mailboxID == 0 || acct.MailboxID == mailboxID {
 			out = append(out, acct)
+		}
+	}
+	return out, nil
+}
+
+func (s *StoreAndSync) ListAccounts(ctx context.Context, mailboxID int64) ([]LinkedAccount, error) {
+	if mailboxID == 0 {
+		return s.scanAccountsForMailbox(ctx, 0)
+	}
+	ids, ok, err := s.loadMailboxAccountIndex(ctx, mailboxID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		out, err := s.scanAccountsForMailbox(ctx, mailboxID)
+		if err != nil {
+			return nil, err
+		}
+		migratedIDs := make([]string, 0, len(out))
+		for _, acct := range out {
+			migratedIDs = append(migratedIDs, acct.ID)
+		}
+		_ = s.saveMailboxAccountIndex(ctx, mailboxID, migratedIDs)
+		return out, nil
+	}
+	var out []LinkedAccount
+	for _, id := range ids {
+		acct, err := s.GetAccount(ctx, id)
+		if err != nil {
+			continue
+		}
+		if acct.MailboxID == mailboxID {
+			out = append(out, *acct)
 		}
 	}
 	return out, nil

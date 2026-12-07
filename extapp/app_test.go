@@ -956,3 +956,109 @@ func TestIMAPListMessagesDateCursorPagination(t *testing.T) {
 		t.Fatalf("expected BeforeUnix [0, >0], got %v", seenBefore)
 	}
 }
+
+func TestHandleHTTPRejectsPutOAuthApps(t *testing.T) {
+	plat := newMockPlatform()
+	p, err := NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+
+	// Without mailbox header -> rejected (401/403/404)
+	statusNoAuth, _ := callPluginHTTP(t, p, http.MethodPut, "/oauth/apps", "", "", map[string]any{
+		"provider":      "gmail",
+		"client_id":     "cid",
+		"client_secret": "csec",
+		"enabled":       true,
+	})
+	if statusNoAuth != http.StatusUnauthorized && statusNoAuth != http.StatusForbidden && statusNoAuth != http.StatusNotFound {
+		t.Fatalf("expected 401/403/404 for unauthenticated PUT /oauth/apps, got %d", statusNoAuth)
+	}
+
+	// With mailbox header -> must still be rejected (403/404)
+	statusAuthed, _ := callPluginHTTP(t, p, http.MethodPut, "/oauth/apps", "", "1", map[string]any{
+		"provider":      "gmail",
+		"client_id":     "cid",
+		"client_secret": "csec",
+		"enabled":       true,
+	})
+	if statusAuthed != http.StatusForbidden && statusAuthed != http.StatusNotFound {
+		t.Fatalf("expected 403 or 404 for PUT /oauth/apps, got %d", statusAuthed)
+	}
+}
+
+func TestListAccountsPerMailboxIndexAndDeleteCleanup(t *testing.T) {
+	plat := newMockPlatform()
+	p, err := NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+	ctx := context.Background()
+
+	// Seed 550 accounts across other mailboxes so global acct: exceeds 500.
+	for i := 0; i < 550; i++ {
+		if err := p.sync.SaveAccount(ctx, &LinkedAccount{
+			ID:        fmt.Sprintf("other-%04d", i),
+			MailboxID: int64(100 + i),
+			Provider:  ProviderGenericIMAPSMTP,
+			Email:     fmt.Sprintf("other-%d@example.com", i),
+			Enabled:   true,
+		}); err != nil {
+			t.Fatalf("seed other account %d: %v", i, err)
+		}
+	}
+
+	target := &LinkedAccount{
+		ID:        "target-1",
+		MailboxID: 42,
+		Provider:  ProviderGenericIMAPSMTP,
+		Email:     "target@example.com",
+		Enabled:   true,
+	}
+	if err := p.sync.SaveAccount(ctx, target); err != nil {
+		t.Fatalf("save target account: %v", err)
+	}
+
+	accts, err := p.sync.ListAccounts(ctx, 42)
+	if err != nil {
+		t.Fatalf("ListAccounts failed: %v", err)
+	}
+	if len(accts) != 1 || accts[0].ID != "target-1" {
+		t.Fatalf("expected target-1 via per-mailbox index, got %+v", accts)
+	}
+
+	// Seed associated cache/index/cursor/body/raw/flist keys for target-1.
+	_ = plat.KVPut(ctx, indexKVKey("target-1", "INBOX"), []byte(`[]`), 0)
+	_ = plat.KVPut(ctx, cursorKVKey("target-1", "INBOX"), []byte(`123`), 0)
+	_ = plat.KVPut(ctx, bodyKVKey("target-1", "msg1"), []byte(`body`), 0)
+	_ = plat.KVPut(ctx, rawBodyKVKey("target-1", "msg1"), []byte(`raw`), 0)
+	_ = plat.KVPut(ctx, folderCacheKVKey("target-1", "INBOX"), []byte(`{}`), 0)
+	_ = plat.KVPut(ctx, foldersListKVKey("target-1"), []byte(`[]`), 0)
+
+	if err := p.sync.DeleteAccount(ctx, 42, "target-1"); err != nil {
+		t.Fatalf("DeleteAccount failed: %v", err)
+	}
+
+	for _, prefix := range []string{
+		accountKVKey("target-1"),
+		kvIndexPrefix + "target-1:",
+		kvCursorPrefix + "target-1:",
+		kvBodyPrefix + "target-1:",
+		kvRawBodyPrefix + "target-1:",
+		kvFolderCachePrefix + "target-1:",
+		foldersListKVKey("target-1"),
+	} {
+		keys, _ := plat.KVList(ctx, prefix, 10)
+		if len(keys) != 0 {
+			t.Fatalf("expected prefix %q to be cleaned up, found %v", prefix, keys)
+		}
+	}
+
+	acctsAfter, err := p.sync.ListAccounts(ctx, 42)
+	if err != nil {
+		t.Fatalf("ListAccounts after delete failed: %v", err)
+	}
+	if len(acctsAfter) != 0 {
+		t.Fatalf("expected 0 accounts after delete, got %+v", acctsAfter)
+	}
+}

@@ -7,14 +7,14 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #ffffff;
-      --fg: #111827;
-      --muted: #6b7280;
-      --border: #e5e7eb;
-      --card: #f9fafb;
-      --accent: #2563eb;
-      --accent-fg: #ffffff;
-      --danger: #dc2626;
+      --bg: var(--vellum-surface, #ffffff);
+      --fg: var(--vellum-ink, #111827);
+      --muted: var(--vellum-ink-muted, #6b7280);
+      --border: var(--vellum-border, #e5e7eb);
+      --card: var(--vellum-surface-raised, #f9fafb);
+      --accent: var(--brand-primary, #2563eb);
+      --accent-fg: var(--brand-primary-fg, #ffffff);
+      --danger: var(--vellum-danger, #dc2626);
     }
     @media (prefers-color-scheme: dark) {
       :root {
@@ -133,57 +133,65 @@
 
   <script>
     (function () {
-      const CAP = "mail.source@1";
+      const CHANNEL = "urmail:plugin-ui-bridge";
       let seq = 0;
       const pending = new Map();
 
-      function notifyResize() {
-        window.parent.postMessage({
-          type: "urmail:resize",
-          height: document.documentElement.scrollHeight
-        }, "*");
-      }
-
-      function rpc(method, path, body) {
-        const id = "rpc-" + (++seq);
+      function callBridge(method, params) {
+        if (!window.parent || window.parent === window) {
+          return Promise.reject(new Error("Plugin UI bridge host window unavailable"));
+        }
+        const id = "urmail-ui-" + (++seq) + "-" + Date.now().toString(36);
         return new Promise((resolve, reject) => {
-          pending.set(id, { resolve, reject });
+          const timer = setTimeout(() => {
+            if (!pending.has(id)) return;
+            pending.delete(id);
+            reject(new Error("Plugin UI bridge call timed out: " + method));
+          }, 15000);
+          pending.set(id, { resolve, reject, timer });
           window.parent.postMessage({
-            type: "urmail:rpc",
+            channel: CHANNEL,
             id: id,
-            capability: CAP,
             method: method,
-            path: path,
-            body: body
+            params: params
           }, "*");
-          setTimeout(() => {
-            if (pending.has(id)) {
-              pending.delete(id);
-              reject(new Error("RPC timeout"));
-            }
-          }, 30000);
         });
       }
 
+      const bridge = {
+        getContext: () => callBridge("getContext"),
+        getThemeTokens: () => callBridge("getThemeTokens"),
+        rpc: (method, path, body) => callBridge("rpc", { method: method, path: path, body: body }),
+        resize: (height) => callBridge("resize", { height: height }),
+        notify: (level, messageKey, params) => callBridge("notify", { level: level, messageKey: messageKey, params: params }),
+        emitAction: (type, payload) => callBridge("emitAction", { type: type, payload: payload })
+      };
+
       window.addEventListener("message", (event) => {
-        const msg = event.data;
-        if (!msg || typeof msg !== "object") return;
-        if (msg.type === "urmail:init") {
-          loadAll();
+        if (window.parent && event.source && event.source !== window.parent) return;
+        const data = event.data;
+        if (!data || typeof data !== "object" || typeof data.id !== "string") return;
+        const entry = pending.get(data.id);
+        if (!entry) return;
+        pending.delete(data.id);
+        clearTimeout(entry.timer);
+        if (data.error !== undefined) {
+          const msg = typeof data.error === "string"
+            ? data.error
+            : (data.error && data.error.message) || "Plugin UI bridge error";
+          entry.reject(new Error(msg));
           return;
         }
-        if (msg.type === "urmail:rpc_result" && msg.id && pending.has(msg.id)) {
-          const entry = pending.get(msg.id);
-          pending.delete(msg.id);
-          if (msg.error) {
-            entry.reject(new Error(msg.error));
-          } else if (msg.status && msg.status >= 400) {
-            entry.reject(new Error((msg.data && msg.data.error) || ("HTTP " + msg.status)));
-          } else {
-            entry.resolve(msg.data);
-          }
-        }
+        entry.resolve(data.result);
       });
+
+      function notifyResize() {
+        bridge.resize(document.documentElement.scrollHeight).catch(() => {});
+      }
+
+      function rpc(method, path, body) {
+        return bridge.rpc(method, path, body);
+      }
 
       function setStatus(id, text, isErr) {
         const el = document.getElementById(id);
@@ -211,7 +219,7 @@
         try {
           const res = await rpc("POST", "/oauth/start", { provider: provider });
           if (res && res.auth_url) {
-            window.parent.postMessage({ type: "urmail:open_url", url: res.auth_url }, "*");
+            await bridge.emitAction("open_url", { url: res.auth_url });
           }
         } catch (err) {
           setStatus("list-status", err.message, true);
@@ -253,6 +261,7 @@
             try {
               await rpc("POST", "/accounts/" + encodeURIComponent(acct.id) + "/sync");
               setStatus("list-status", "Sync complete.", false);
+              bridge.notify("success", "plugin.external_mail.sync_complete").catch(() => {});
               loadAll();
             } catch (err) {
               setStatus("list-status", err.message, true);
@@ -266,6 +275,7 @@
           delBtn.addEventListener("click", async () => {
             try {
               await rpc("DELETE", "/accounts/" + encodeURIComponent(acct.id));
+              bridge.notify("info", "plugin.external_mail.account_removed").catch(() => {});
               loadAll();
             } catch (err) {
               setStatus("list-status", err.message, true);
@@ -328,15 +338,36 @@
           await rpc("POST", "/accounts", buildIMAPPayload());
           document.getElementById("imap-pass").value = "";
           setStatus("form-status", "Account added.", false);
+          bridge.notify("success", "plugin.external_mail.account_added").catch(() => {});
           loadAll();
         } catch (err) {
           setStatus("form-status", err.message, true);
         }
       });
 
-      const currentSlot = new URLSearchParams(window.location.search).get("slot") || "workspace.settings.nav@1";
-      window.parent.postMessage({ type: "urmail:ready", slot: currentSlot }, "*");
-      notifyResize();
+      async function init() {
+        try {
+          const [ctx, tokens] = await Promise.all([
+            bridge.getContext().catch(() => null),
+            bridge.getThemeTokens().catch(() => null)
+          ]);
+          if (tokens && typeof tokens === "object") {
+            for (const [prop, val] of Object.entries(tokens)) {
+              if (typeof val === "string") {
+                document.documentElement.style.setProperty(prop, val);
+              }
+            }
+          }
+          if (ctx && ctx.theme_mode) {
+            document.documentElement.dataset.theme = String(ctx.theme_mode);
+          }
+        } finally {
+          await loadAll();
+          notifyResize();
+        }
+      }
+
+      void init();
     })();
   </script>
 </body>

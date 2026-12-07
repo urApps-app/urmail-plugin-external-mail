@@ -91,17 +91,6 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 			}
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"apps": apps})
-
-	case method == http.MethodPut && path == "/oauth/apps":
-		var body OAuthAppConfig
-		if err := decodeReqJSON(req.BodyB64, &body); err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
-		}
-		saved, err := p.oauth.SaveApp(ctx, body)
-		if err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
-		}
-		return jsonMarshalResponse(http.StatusOK, map[string]any{"app": saved})
 	}
 
 	if mailboxID <= 0 {
