@@ -1,4 +1,6 @@
 {
+  "schema_version": 3,
+  "kind": "plugin",
   "id": "external-mail",
   "name": "External Mail Sync",
   "version": "1.1.0",
@@ -6,12 +8,27 @@
   "description": "Connect and synchronize external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.",
   "license": "AGPL-3.0",
   "min_host_version": "1.0.0",
+  "compatibility": {
+    "host_abi": "^2.0.0",
+    "host_api": "^1.0.0",
+    "urmail_version": ">=1.0.0 <2.0.0",
+    "tested_up_to": "1.0.0"
+  },
   "wasm": {
     "memory_max_mb": 64,
     "call_timeout_ms": 60000,
     "tick_timeout_ms": 30000,
     "max_instances": 8
   },
+  "host_capabilities": [
+    "core:api@1",
+    "core:kv@1",
+    "net:http@1",
+    "net:imap_smtp@1"
+  ],
+  "provides": [
+    "mail.source@1"
+  ],
   "scopes": [],
   "delegated_scopes": [],
   "events": [],
@@ -33,7 +50,18 @@
     }
   ],
   "hooks": [],
-  "ui_slots": [],
+  "ui_slots": [
+    {
+      "id": "external_mail_settings_nav",
+      "slot": "webmail.settings.nav@1",
+      "kind": "iframe_panel",
+      "label_key": "plugin.external_mail.slot.settings_nav",
+      "title_key": "plugin.external_mail.slot.settings_nav_title",
+      "icon": "mail-plus",
+      "path": "ui/index.html",
+      "sandbox": ["allow-scripts"]
+    }
+  ],
   "config_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "External Mail Sync Configuration",
@@ -78,7 +106,7 @@
       "google_redirect_uri": {
         "type": "string",
         "title": "Google OAuth Redirect URI",
-        "description": "HTTPS callback URL ending with /api/v1/oauth/external/callback."
+        "description": "HTTPS callback URL ending with /api/v1/oauth/plugin/external-mail/callback."
       },
       "msgraph_enabled": {
         "type": "boolean",
@@ -100,7 +128,7 @@
       "msgraph_redirect_uri": {
         "type": "string",
         "title": "Microsoft OAuth Redirect URI",
-        "description": "HTTPS callback URL ending with /api/v1/oauth/external/callback."
+        "description": "HTTPS callback URL ending with /api/v1/oauth/plugin/external-mail/callback."
       },
       "allow_private_endpoints": {
         "type": "boolean",

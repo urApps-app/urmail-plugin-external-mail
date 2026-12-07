@@ -59,7 +59,7 @@ func (p *WASMPlugin) loadConfig(ctx context.Context) PluginConfig {
 // HandleHTTP dispatches incoming /_internal/call/external-mail HTTP requests.
 func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) plugingo.HTTPResponse {
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
-	path := strings.TrimSpace(req.Path)
+	path := normalizeExternalRoutePath(req.Path)
 	query, _ := url.ParseQuery(req.Query)
 	mailboxID := parseMailboxIDHeader(req.Headers)
 
@@ -67,7 +67,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 
 	// Public/status & admin OAuth app endpoints (may be called without mailbox_id).
 	switch {
-	case method == http.MethodGet && path == "/v1/external/status":
+	case method == http.MethodGet && path == "/status":
 		gmailApp, gmailErr := p.oauth.GetApp(ctx, ProviderGmail, cfg)
 		msApp, msErr := p.oauth.GetApp(ctx, ProviderMSGraph, cfg)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{
@@ -80,7 +80,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 			},
 		})
 
-	case method == http.MethodGet && path == "/v1/external/oauth/apps":
+	case method == http.MethodGet && path == "/oauth/apps":
 		var apps []OAuthAppConfig
 		for _, prov := range []string{ProviderGmail, ProviderMSGraph} {
 			if app, err := p.oauth.GetApp(ctx, prov, cfg); err == nil {
@@ -91,7 +91,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"apps": apps})
 
-	case method == http.MethodPut && path == "/v1/external/oauth/apps":
+	case method == http.MethodPut && path == "/oauth/apps":
 		var body OAuthAppConfig
 		if err := decodeReqJSON(req.BodyB64, &body); err != nil {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -108,7 +108,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 	}
 
 	switch {
-	case method == http.MethodPost && path == "/v1/external/oauth/start":
+	case method == http.MethodPost && path == "/oauth/start":
 		var body OAuthStartRequest
 		if err := decodeReqJSON(req.BodyB64, &body); err != nil {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -119,7 +119,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		}
 		return jsonMarshalResponse(http.StatusOK, res)
 
-	case method == http.MethodPost && path == "/v1/external/oauth/callback":
+	case method == http.MethodPost && path == "/oauth/callback":
 		if resp := p.checkBindingQuota(ctx, mailboxID, cfg); resp != nil {
 			return *resp
 		}
@@ -159,7 +159,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		_, _ = p.sync.SyncAccount(ctx, cfg, &acct)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": acct.Redact()})
 
-	case method == http.MethodGet && path == "/v1/external/accounts":
+	case method == http.MethodGet && path == "/accounts":
 		accts, err := p.sync.ListAccounts(ctx, mailboxID)
 		if err != nil {
 			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -170,7 +170,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"accounts": redacted})
 
-	case method == http.MethodPost && path == "/v1/external/accounts":
+	case method == http.MethodPost && path == "/accounts":
 		if resp := p.checkBindingQuota(ctx, mailboxID, cfg); resp != nil {
 			return *resp
 		}
@@ -189,14 +189,14 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		}
 		return jsonMarshalResponse(http.StatusCreated, map[string]any{"account": acct.Redact()})
 
-	case method == http.MethodPost && path == "/v1/external/accounts/test":
+	case method == http.MethodPost && path == "/accounts/test":
 		var acct LinkedAccount
 		if err := decodeReqJSON(req.BodyB64, &acct); err != nil {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
 		}
 		return p.handleTestAccount(ctx, acct)
 
-	case method == http.MethodGet && path == "/v1/external/unified-inbox":
+	case method == http.MethodGet && path == "/unified-inbox":
 		limit, _ := strconv.Atoi(query.Get("limit"))
 		offset, _ := strconv.Atoi(query.Get("offset"))
 		res, err := p.sync.UnifiedInbox(ctx, mailboxID, UnifiedInboxQuery{
@@ -214,15 +214,31 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		return jsonMarshalResponse(http.StatusOK, res)
 	}
 
-	if strings.HasPrefix(path, "/v1/external/accounts/") {
+	if strings.HasPrefix(path, "/accounts/") {
 		return p.handleAccountSubroute(ctx, method, path, query, mailboxID, cfg, req.BodyB64)
 	}
 
 	return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": "route not found"})
 }
 
+func normalizeExternalRoutePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if len(p) > 1 {
+		p = strings.TrimRight(p, "/")
+	}
+	for _, prefix := range []string{"/v1/external", "/external"} {
+		if p == prefix {
+			return "/"
+		}
+		if strings.HasPrefix(p, prefix+"/") {
+			return strings.TrimPrefix(p, prefix)
+		}
+	}
+	return p
+}
+
 func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path string, query url.Values, mailboxID int64, cfg PluginConfig, bodyB64 string) plugingo.HTTPResponse {
-	rest := strings.TrimPrefix(path, "/v1/external/accounts/")
+	rest := strings.TrimPrefix(path, "/accounts/")
 	parts := strings.Split(rest, "/")
 	acctID := parts[0]
 	if acctID == "" {

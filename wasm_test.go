@@ -128,14 +128,15 @@ func TestWASMCompileAndHostLoad(t *testing.T) {
 
 	kv := &testKVStore{}
 	rt, err := pluginhost.NewPluginRuntime(context.Background(), pluginhost.PluginSpec{
-		PluginID:      "external-mail",
-		Version:       m.Version,
-		Enabled:       true,
-		Contents:      contents,
-		ApprovedHosts: []string{"*"},
-		GatewayURL:    "http://gateway.local",
-		TokenProvider: pluginhost.StaticTokenProvider{AccessToken: "tok"},
-		KVStore:       kv,
+		PluginID:                 "external-mail",
+		Version:                  m.Version,
+		Enabled:                  true,
+		Contents:                 contents,
+		ApprovedHosts:            []string{"*"},
+		ApprovedHostCapabilities: []string{"core:api@1", "core:kv@1", "net:http@1", "net:imap_smtp@1"},
+		GatewayURL:               "http://gateway.local",
+		TokenProvider:            pluginhost.StaticTokenProvider{AccessToken: "tok"},
+		KVStore:                  kv,
 		SSRFGuard: &ssrf.Guard{
 			AllowHTTP: true,
 			LookupIP: func(_ context.Context, _, _ string) ([]net.IP, error) {
@@ -318,6 +319,11 @@ func TestWASMCompileAndHostLoad(t *testing.T) {
 	st, unified := callHTTP("GET", "/v1/external/unified-inbox", "7", nil)
 	if st != 200 || unified["total"].(float64) < 2 {
 		t.Fatalf("UnifiedInbox expected >=2 messages, got %d %v", st, unified)
+	}
+	// Capability-relative path /status also works
+	st, capStatus := callHTTP("GET", "/status", "", nil)
+	if st != 200 || capStatus["enabled"] != true {
+		t.Fatalf("GET /status failed: %d %v", st, capStatus)
 	}
 
 	// 6. OnTick + OnAction

@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>External Mail Accounts</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #111827;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --card: #f9fafb;
+      --accent: #2563eb;
+      --accent-fg: #ffffff;
+      --danger: #dc2626;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --fg: #f8fafc;
+        --muted: #94a3b8;
+        --border: #1e293b;
+        --card: #1e293b;
+        --accent: #3b82f6;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input, select {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg);
+      color: var(--fg);
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+    .grid { display: grid; grid-template-columns: 1fr 120px; gap: 8px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    button {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 12px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    button.primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: var(--accent);
+    }
+    button.danger { color: var(--danger); }
+    .acct-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      margin-bottom: 8px;
+    }
+    .acct-meta { font-size: 12px; color: var(--muted); }
+    .status { font-size: 12px; color: var(--muted); margin-top: 8px; }
+    .status.error { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Connected External Accounts</h2>
+    <div id="oauth-row" class="row" style="margin-bottom:10px;"></div>
+    <div id="accounts-list"></div>
+    <div id="list-status" class="status"></div>
+  </div>
+
+  <div class="card">
+    <h2>Add IMAP / SMTP Account</h2>
+    <label for="imap-email">Email Address</label>
+    <input id="imap-email" type="email" placeholder="user@example.com" />
+    <div class="grid">
+      <div>
+        <label for="imap-host">IMAP Host</label>
+        <input id="imap-host" type="text" placeholder="imap.example.com" />
+      </div>
+      <div>
+        <label for="imap-port">IMAP Port</label>
+        <input id="imap-port" type="number" value="993" />
+      </div>
+    </div>
+    <div class="grid">
+      <div>
+        <label for="smtp-host">SMTP Host</label>
+        <input id="smtp-host" type="text" placeholder="smtp.example.com" />
+      </div>
+      <div>
+        <label for="smtp-port">SMTP Port</label>
+        <input id="smtp-port" type="number" value="465" />
+      </div>
+    </div>
+    <label for="imap-user">Username</label>
+    <input id="imap-user" type="text" placeholder="user@example.com" />
+    <label for="imap-pass">Password / App Password</label>
+    <input id="imap-pass" type="password" />
+    <div class="row">
+      <button id="btn-test" type="button">Test Connection</button>
+      <button id="btn-add" class="primary" type="button">Add Account</button>
+    </div>
+    <div id="form-status" class="status"></div>
+  </div>
+
+  <script>
+    (function () {
+      const CAP = "mail.source@1";
+      let seq = 0;
+      const pending = new Map();
+
+      function notifyResize() {
+        window.parent.postMessage({
+          type: "urmail:resize",
+          height: document.documentElement.scrollHeight
+        }, "*");
+      }
+
+      function rpc(method, path, body) {
+        const id = "rpc-" + (++seq);
+        return new Promise((resolve, reject) => {
+          pending.set(id, { resolve, reject });
+          window.parent.postMessage({
+            type: "urmail:rpc",
+            id: id,
+            capability: CAP,
+            method: method,
+            path: path,
+            body: body
+          }, "*");
+          setTimeout(() => {
+            if (pending.has(id)) {
+              pending.delete(id);
+              reject(new Error("RPC timeout"));
+            }
+          }, 30000);
+        });
+      }
+
+      window.addEventListener("message", (event) => {
+        const msg = event.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "urmail:init") {
+          loadAll();
+          return;
+        }
+        if (msg.type === "urmail:rpc_result" && msg.id && pending.has(msg.id)) {
+          const entry = pending.get(msg.id);
+          pending.delete(msg.id);
+          if (msg.error) {
+            entry.reject(new Error(msg.error));
+          } else if (msg.status && msg.status >= 400) {
+            entry.reject(new Error((msg.data && msg.data.error) || ("HTTP " + msg.status)));
+          } else {
+            entry.resolve(msg.data);
+          }
+        }
+      });
+
+      function setStatus(id, text, isErr) {
+        const el = document.getElementById(id);
+        el.textContent = text || "";
+        el.className = isErr ? "status error" : "status";
+        notifyResize();
+      }
+
+      function buildIMAPPayload() {
+        return {
+          provider: "generic_imap_smtp",
+          email: document.getElementById("imap-email").value.trim(),
+          imap_host: document.getElementById("imap-host").value.trim(),
+          imap_port: Number(document.getElementById("imap-port").value) || 993,
+          imap_tls_mode: "tls",
+          smtp_host: document.getElementById("smtp-host").value.trim(),
+          smtp_port: Number(document.getElementById("smtp-port").value) || 465,
+          smtp_tls_mode: "tls",
+          username: document.getElementById("imap-user").value.trim(),
+          password: document.getElementById("imap-pass").value
+        };
+      }
+
+      async function startOAuth(provider) {
+        try {
+          const res = await rpc("POST", "/oauth/start", { provider: provider });
+          if (res && res.auth_url) {
+            window.parent.postMessage({ type: "urmail:open_url", url: res.auth_url }, "*");
+          }
+        } catch (err) {
+          setStatus("list-status", err.message, true);
+        }
+      }
+
+      function renderAccounts(accounts) {
+        const list = document.getElementById("accounts-list");
+        list.replaceChildren();
+        if (!accounts || accounts.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "acct-meta";
+          empty.textContent = "No external accounts connected yet.";
+          list.appendChild(empty);
+          notifyResize();
+          return;
+        }
+        accounts.forEach((acct) => {
+          const item = document.createElement("div");
+          item.className = "acct-item";
+
+          const info = document.createElement("div");
+          const title = document.createElement("div");
+          title.textContent = acct.email || acct.id;
+          const meta = document.createElement("div");
+          meta.className = "acct-meta";
+          meta.textContent = (acct.provider || "") + " - " + (acct.auth_status || "ok");
+          info.appendChild(title);
+          info.appendChild(meta);
+
+          const actions = document.createElement("div");
+          actions.className = "row";
+
+          const syncBtn = document.createElement("button");
+          syncBtn.type = "button";
+          syncBtn.textContent = "Sync";
+          syncBtn.addEventListener("click", async () => {
+            setStatus("list-status", "Syncing...", false);
+            try {
+              await rpc("POST", "/accounts/" + encodeURIComponent(acct.id) + "/sync");
+              setStatus("list-status", "Sync complete.", false);
+              loadAll();
+            } catch (err) {
+              setStatus("list-status", err.message, true);
+            }
+          });
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "danger";
+          delBtn.textContent = "Remove";
+          delBtn.addEventListener("click", async () => {
+            try {
+              await rpc("DELETE", "/accounts/" + encodeURIComponent(acct.id));
+              loadAll();
+            } catch (err) {
+              setStatus("list-status", err.message, true);
+            }
+          });
+
+          actions.appendChild(syncBtn);
+          actions.appendChild(delBtn);
+          item.appendChild(info);
+          item.appendChild(actions);
+          list.appendChild(item);
+        });
+        notifyResize();
+      }
+
+      async function loadAll() {
+        try {
+          const [statusRes, acctsRes] = await Promise.all([
+            rpc("GET", "/status"),
+            rpc("GET", "/accounts")
+          ]);
+          const oauthRow = document.getElementById("oauth-row");
+          oauthRow.replaceChildren();
+          const providers = (statusRes && statusRes.oauth_providers) || {};
+          if (providers.gmail) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "primary";
+            btn.textContent = "Connect Gmail";
+            btn.addEventListener("click", () => startOAuth("gmail"));
+            oauthRow.appendChild(btn);
+          }
+          if (providers.msgraph) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "primary";
+            btn.textContent = "Connect Outlook / M365";
+            btn.addEventListener("click", () => startOAuth("msgraph"));
+            oauthRow.appendChild(btn);
+          }
+          renderAccounts((acctsRes && acctsRes.accounts) || []);
+        } catch (err) {
+          setStatus("list-status", err.message, true);
+        }
+      }
+
+      document.getElementById("btn-test").addEventListener("click", async () => {
+        setStatus("form-status", "Testing connection...", false);
+        try {
+          await rpc("POST", "/accounts/test", buildIMAPPayload());
+          setStatus("form-status", "Connection succeeded.", false);
+        } catch (err) {
+          setStatus("form-status", err.message, true);
+        }
+      });
+
+      document.getElementById("btn-add").addEventListener("click", async () => {
+        setStatus("form-status", "Adding account...", false);
+        try {
+          await rpc("POST", "/accounts", buildIMAPPayload());
+          document.getElementById("imap-pass").value = "";
+          setStatus("form-status", "Account added.", false);
+          loadAll();
+        } catch (err) {
+          setStatus("form-status", err.message, true);
+        }
+      });
+
+      window.parent.postMessage({ type: "urmail:ready", slot: "webmail.settings.nav@1" }, "*");
+      notifyResize();
+    })();
+  </script>
+</body>
+</html>
