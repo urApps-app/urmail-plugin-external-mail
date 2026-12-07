@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
+	plugingo "github.com/urApps-app/urmail/sdk/plugin-go"
 )
 
 // WASMPlugin is the root application controller for the external-mail plugin.

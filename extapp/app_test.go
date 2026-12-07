@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
+	plugingo "github.com/urApps-app/urmail/sdk/plugin-go"
 )
 
 type mockPlatform struct {

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
+	plugingo "github.com/urApps-app/urmail/sdk/plugin-go"
 )
 
 const defaultMSGraphBaseURL = "https://graph.microsoft.com/v1.0"

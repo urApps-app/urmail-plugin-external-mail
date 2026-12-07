@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
+	plugingo "github.com/urApps-app/urmail/sdk/plugin-go"
 )
 
 // IMAPSMTPClient implements generic external IMAP/SMTP operations via

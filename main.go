@@ -9,8 +9,8 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/bushixiucai/urmail/plugins/external-mail/extapp"
-	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
+	"github.com/urApps-app/urmail-plugin-external-mail/extapp"
+	plugingo "github.com/urApps-app/urmail/sdk/plugin-go"
 )
 
 type sdkPlatform struct{}
