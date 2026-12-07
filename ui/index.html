@@ -184,7 +184,15 @@
       window.addEventListener("message", (event) => {
         if (window.parent && event.source && event.source !== window.parent) return;
         const data = event.data;
-        if (!data || typeof data !== "object" || typeof data.id !== "string") return;
+        if (!data || typeof data !== "object") return;
+        if (data.channel === "urmail:plugin-ui-bridge" && data.event === "themeChanged") {
+          if (data.theme_mode) {
+            document.documentElement.dataset.theme = String(data.theme_mode);
+          }
+          applyThemeTokens(data.tokens);
+          return;
+        }
+        if (typeof data.id !== "string") return;
         const entry = pending.get(data.id);
         if (!entry) return;
         pending.delete(data.id);
