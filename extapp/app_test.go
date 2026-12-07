@@ -722,3 +722,83 @@ func TestGmailListFoldersAndSnippetUnescape(t *testing.T) {
 		t.Fatalf("expected unescaped snippet, got %q", sum.Snippet)
 	}
 }
+
+func TestGmailBatchFetchMetadataAndFolderCache(t *testing.T) {
+	plat := newMockPlatform()
+	batchCalls := 0
+	listCalls := 0
+	plat.httpHandler = func(req plugingo.OutboundHTTPRequest) (plugingo.OutboundHTTPResponse, error) {
+		if strings.HasPrefix(req.URL, "https://gmail.googleapis.com/gmail/v1/users/me/messages?") {
+			listCalls++
+			b, _ := json.Marshal(map[string]any{
+				"messages": []map[string]any{
+					{"id": "m1"},
+					{"id": "m2"},
+				},
+				"nextPageToken": "page-2",
+			})
+			return plugingo.OutboundHTTPResponse{Status: 200, BodyB64: encodeB64(b)}, nil
+		}
+		if req.URL == defaultGmailBatchURL {
+			batchCalls++
+			const bnd = "batch_resp_1"
+			body := "--" + bnd + "\r\n" +
+				"Content-Type: application/http\r\n" +
+				"Content-ID: <response-item-0>\r\n\r\n" +
+				"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" +
+				`{"id":"m1","snippet":"First &amp; fast","labelIds":["INBOX","UNREAD"],"payload":{"headers":[{"name":"Subject","value":"S1"}]}}` + "\r\n" +
+				"--" + bnd + "\r\n" +
+				"Content-Type: application/http\r\n" +
+				"Content-ID: <response-item-1>\r\n\r\n" +
+				"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" +
+				`{"id":"m2","snippet":"Second&#39;s ready","labelIds":["INBOX"],"payload":{"headers":[{"name":"Subject","value":"S2"}]}}` + "\r\n" +
+				"--" + bnd + "--\r\n"
+			return plugingo.OutboundHTTPResponse{
+				Status:  200,
+				Headers: map[string]string{"Content-Type": "multipart/mixed; boundary=" + bnd},
+				BodyB64: encodeB64([]byte(body)),
+			}, nil
+		}
+		return plugingo.OutboundHTTPResponse{Status: 404}, nil
+	}
+
+	p, _ := NewWASMPlugin(plat)
+	acct := &LinkedAccount{
+		MailboxID:   1,
+		Provider:    ProviderGmail,
+		Email:       "alice@gmail.com",
+		AccessToken: "at-1",
+		Enabled:     true,
+	}
+	if err := p.sync.SaveAccount(context.Background(), acct); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1st call hits Gmail list + batch endpoint and populates folder cache.
+	st, res1 := callPluginHTTP(t, p, http.MethodGet, "/v1/external/accounts/"+acct.ID+"/messages", "folder=SENT&limit=50", "1", nil)
+	if st != 200 {
+		t.Fatalf("1st list failed: %d %v", st, res1)
+	}
+	if listCalls != 1 || batchCalls != 1 {
+		t.Fatalf("expected listCalls=1 batchCalls=1, got %d/%d", listCalls, batchCalls)
+	}
+	msgs1, _ := res1["messages"].([]any)
+	if len(msgs1) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(msgs1))
+	}
+
+	// 2nd call serves from KV folder cache with 0 upstream HTTP calls.
+	st, res2 := callPluginHTTP(t, p, http.MethodGet, "/v1/external/accounts/"+acct.ID+"/messages", "folder=SENT&limit=50", "1", nil)
+	if st != 200 || res2["cached"] != true {
+		t.Fatalf("expected cached=true on 2nd call, got status=%d res=%v", st, res2)
+	}
+	if listCalls != 1 || batchCalls != 1 {
+		t.Fatalf("expected cached hit without upstream calls, got %d/%d", listCalls, batchCalls)
+	}
+
+	// Explicit refresh=1 bypasses cache.
+	st, _ = callPluginHTTP(t, p, http.MethodGet, "/v1/external/accounts/"+acct.ID+"/messages", "folder=SENT&limit=50&refresh=1", "1", nil)
+	if st != 200 || listCalls != 2 || batchCalls != 2 {
+		t.Fatalf("expected refresh=1 to bypass cache (status=%d list=%d batch=%d)", st, listCalls, batchCalls)
+	}
+}

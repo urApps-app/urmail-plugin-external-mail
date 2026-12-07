@@ -283,10 +283,17 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true, "synced": count})
 
 	case method == http.MethodGet && sub == "folders":
+		refresh := query.Get("refresh") == "1"
+		if !refresh {
+			if cached, ok := p.sync.GetCachedFolders(ctx, acct.ID); ok {
+				return jsonMarshalResponse(http.StatusOK, map[string]any{"folders": cached, "cached": true})
+			}
+		}
 		folders, err := p.listAccountFolders(ctx, acct)
 		if err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
 		}
+		p.sync.PutCachedFolders(ctx, acct.ID, folders)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"folders": folders})
 
 	case method == http.MethodGet && sub == "messages" && len(parts) == 2:
@@ -295,9 +302,54 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		cursor := query.Get("cursor")
 		limit, _ := strconv.Atoi(query.Get("limit"))
 		offset, _ := strconv.Atoi(query.Get("offset"))
+		refresh := query.Get("refresh") == "1"
+		if limit <= 0 {
+			limit = 50
+		}
+		if q == "" && cursor == "" && !refresh {
+			idxFolder := folder
+			if idxFolder == "" {
+				idxFolder = "INBOX"
+			}
+			if indexed := p.sync.loadIndexedMessages(ctx, acct.ID, idxFolder); len(indexed) > 0 {
+				total := len(indexed)
+				start := offset
+				if start < 0 {
+					start = 0
+				}
+				if start > total {
+					start = total
+				}
+				end := start + limit
+				if end > total {
+					end = total
+				}
+				return jsonMarshalResponse(http.StatusOK, map[string]any{
+					"messages":    indexed[start:end],
+					"next_cursor": "",
+					"total":       total,
+					"cached":      true,
+				})
+			}
+			if cachedMsgs, nextCur, total, ok := p.sync.GetCachedFolderPage(ctx, acct.ID, idxFolder); ok {
+				return jsonMarshalResponse(http.StatusOK, map[string]any{
+					"messages":    cachedMsgs,
+					"next_cursor": nextCur,
+					"total":       total,
+					"cached":      true,
+				})
+			}
+		}
 		msgs, nextCursor, total, err := p.listAccountMessages(ctx, acct, folder, q, cursor, limit, offset)
 		if err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+		}
+		if q == "" && cursor == "" {
+			cacheFolder := folder
+			if cacheFolder == "" {
+				cacheFolder = "INBOX"
+			}
+			p.sync.PutCachedFolderPage(ctx, acct.ID, cacheFolder, msgs, nextCursor, total)
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{
 			"messages":    msgs,

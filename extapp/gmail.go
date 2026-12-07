@@ -1,11 +1,16 @@
 package extapp
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,7 +20,11 @@ import (
 	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
 )
 
-const defaultGmailBaseURL = "https://gmail.googleapis.com/gmail/v1"
+const (
+	defaultGmailBaseURL  = "https://gmail.googleapis.com/gmail/v1"
+	defaultGmailBatchURL = "https://gmail.googleapis.com/batch/gmail/v1"
+	gmailMetadataQuery   = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date&metadataHeaders=Message-Id&metadataHeaders=In-Reply-To"
+)
 
 // GmailClient implements Gmail REST API operations via Platform.DoHTTPRequest.
 type GmailClient struct {
@@ -217,15 +226,172 @@ func (g *GmailClient) ListMessages(ctx context.Context, folder, query, cursor st
 	if err := g.doJSON(ctx, http.MethodGet, "/users/me/messages?"+q.Encode(), nil, &listResp); err != nil {
 		return nil, "", err
 	}
-	out := make([]MessageSummary, 0, len(listResp.Messages))
+	ids := make([]string, 0, len(listResp.Messages))
 	for _, m := range listResp.Messages {
+		if m.ID != "" {
+			ids = append(ids, m.ID)
+		}
+	}
+	out, err := g.fetchMetadataList(ctx, ids)
+	if err != nil {
+		return nil, "", err
+	}
+	return out, listResp.NextPageToken, nil
+}
+
+func (g *GmailClient) fetchMetadataList(ctx context.Context, ids []string) ([]MessageSummary, error) {
+	if len(ids) == 0 {
+		return []MessageSummary{}, nil
+	}
+	if len(ids) > 1 {
+		if msgs, err := g.batchFetchMetadata(ctx, ids); err == nil && len(msgs) > 0 {
+			return msgs, nil
+		}
+	}
+	return g.fetchMetadataSequential(ctx, ids), nil
+}
+
+func (g *GmailClient) fetchMetadataSequential(ctx context.Context, ids []string) []MessageSummary {
+	out := make([]MessageSummary, 0, len(ids))
+	for _, id := range ids {
 		var gm gmailMessage
-		if err := g.doJSON(ctx, http.MethodGet, "/users/me/messages/"+url.PathEscape(m.ID)+"?format=metadata", nil, &gm); err != nil {
+		if err := g.doJSON(ctx, http.MethodGet, "/users/me/messages/"+url.PathEscape(id)+"?"+gmailMetadataQuery, nil, &gm); err != nil {
 			continue
 		}
 		out = append(out, gmailToSummary(gm))
 	}
-	return out, listResp.NextPageToken, nil
+	return out
+}
+
+func (g *GmailClient) batchURL() string {
+	if g.baseURL == "" || g.baseURL == defaultGmailBaseURL {
+		return defaultGmailBatchURL
+	}
+	if strings.HasSuffix(g.baseURL, "/gmail/v1") {
+		return strings.TrimSuffix(g.baseURL, "/gmail/v1") + "/batch/gmail/v1"
+	}
+	return g.baseURL + "/batch/gmail/v1"
+}
+
+func (g *GmailClient) batchFetchMetadata(ctx context.Context, ids []string) ([]MessageSummary, error) {
+	const maxBatch = 50
+	out := make([]MessageSummary, 0, len(ids))
+	for start := 0; start < len(ids); start += maxBatch {
+		end := start + maxBatch
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk, err := g.batchFetchMetadataChunk(ctx, ids[start:end])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, chunk...)
+	}
+	return out, nil
+}
+
+func (g *GmailClient) batchFetchMetadataChunk(ctx context.Context, ids []string) ([]MessageSummary, error) {
+	boundary := fmt.Sprintf("urmail_batch_%d", time.Now().UnixNano())
+	var reqBuf bytes.Buffer
+	for i, id := range ids {
+		fmt.Fprintf(&reqBuf, "--%s\r\n", boundary)
+		fmt.Fprintf(&reqBuf, "Content-Type: application/http\r\n")
+		fmt.Fprintf(&reqBuf, "Content-ID: <item-%d>\r\n\r\n", i)
+		fmt.Fprintf(&reqBuf, "GET /gmail/v1/users/me/messages/%s?%s HTTP/1.1\r\n\r\n", url.PathEscape(id), gmailMetadataQuery)
+	}
+	fmt.Fprintf(&reqBuf, "--%s--\r\n", boundary)
+
+	resp, err := g.platform.DoHTTPRequest(ctx, plugingo.OutboundHTTPRequest{
+		Method: http.MethodPost,
+		URL:    g.batchURL(),
+		Headers: map[string]string{
+			"Authorization": "Bearer " + g.token,
+			"Content-Type":  "multipart/mixed; boundary=" + boundary,
+		},
+		BodyB64:   encodeB64(reqBuf.Bytes()),
+		TimeoutMS: 25000,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != "" {
+		return nil, fmt.Errorf("gmail batch error: %s", resp.Error)
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return nil, fmt.Errorf("gmail batch status %d", resp.Status)
+	}
+	rawResp, err := decodeB64(resp.BodyB64)
+	if err != nil {
+		return nil, err
+	}
+	var ct string
+	for k, v := range resp.Headers {
+		if strings.EqualFold(k, "Content-Type") {
+			ct = v
+			break
+		}
+	}
+	_, params, err := mime.ParseMediaType(ct)
+	if err != nil || params["boundary"] == "" {
+		return nil, fmt.Errorf("invalid gmail batch content-type %q", ct)
+	}
+
+	mr := multipart.NewReader(bytes.NewReader(rawResp), params["boundary"])
+	byIdx := make(map[int]MessageSummary, len(ids))
+	seqIdx := 0
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		partBytes, err := io.ReadAll(part)
+		_ = part.Close()
+		if err != nil {
+			continue
+		}
+		idx := seqIdx
+		seqIdx++
+		if cid := part.Header.Get("Content-ID"); cid != "" {
+			cid = strings.Trim(cid, "<>")
+			if strings.HasPrefix(cid, "response-item-") {
+				if n, convErr := strconv.Atoi(strings.TrimPrefix(cid, "response-item-")); convErr == nil {
+					idx = n
+				}
+			} else if strings.HasPrefix(cid, "item-") {
+				if n, convErr := strconv.Atoi(strings.TrimPrefix(cid, "item-")); convErr == nil {
+					idx = n
+				}
+			}
+		}
+		httpResp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(partBytes)), nil)
+		if err != nil {
+			continue
+		}
+		bodyBytes, readErr := io.ReadAll(httpResp.Body)
+		_ = httpResp.Body.Close()
+		if readErr != nil || httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+			continue
+		}
+		var gm gmailMessage
+		if err := json.Unmarshal(bodyBytes, &gm); err != nil {
+			continue
+		}
+		byIdx[idx] = gmailToSummary(gm)
+	}
+
+	out := make([]MessageSummary, 0, len(byIdx))
+	for i := range ids {
+		if m, ok := byIdx[i]; ok {
+			out = append(out, m)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("gmail batch returned 0 parsed messages")
+	}
+	return out, nil
 }
 
 func (g *GmailClient) GetMessage(ctx context.Context, id string) (*MessageDetail, error) {
@@ -368,19 +534,22 @@ func (g *GmailClient) SyncDelta(ctx context.Context, folder, startHistoryID stri
 		return nil, nil, "", err
 	}
 	seenUpsert := make(map[string]struct{})
+	var addedIDs []string
 	for _, h := range histResp.History {
 		for _, added := range h.MessagesAdded {
 			if _, ok := seenUpsert[added.Message.ID]; ok {
 				continue
 			}
 			seenUpsert[added.Message.ID] = struct{}{}
-			var gm gmailMessage
-			if err := g.doJSON(ctx, http.MethodGet, "/users/me/messages/"+url.PathEscape(added.Message.ID)+"?format=metadata", nil, &gm); err == nil {
-				msgs = append(msgs, gmailToSummary(gm))
-			}
+			addedIDs = append(addedIDs, added.Message.ID)
 		}
 		for _, del := range h.MessagesDeleted {
 			deletedIDs = append(deletedIDs, del.Message.ID)
+		}
+	}
+	if len(addedIDs) > 0 {
+		if fetched, err := g.fetchMetadataList(ctx, addedIDs); err == nil {
+			msgs = append(msgs, fetched...)
 		}
 	}
 	nextHistoryID = histResp.HistoryID

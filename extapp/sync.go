@@ -12,11 +12,14 @@ import (
 )
 
 const (
-	kvAccountPrefix = "acct:"
-	kvCursorPrefix  = "cursor:"
-	kvIndexPrefix   = "idx:"
-	kvBodyPrefix    = "body:"
-	kvRawBodyPrefix = "raw:"
+	kvAccountPrefix     = "acct:"
+	kvCursorPrefix      = "cursor:"
+	kvIndexPrefix       = "idx:"
+	kvBodyPrefix        = "body:"
+	kvRawBodyPrefix     = "raw:"
+	kvFolderCachePrefix = "fcache:"
+	kvFoldersListPrefix = "flist:"
+	folderCacheTTLSec   = 180
 )
 
 // StoreAndSync manages KV-persisted linked accounts, incremental sync state,
@@ -50,6 +53,83 @@ func bodyKVKey(id, nativeID string) string {
 func rawBodyKVKey(id, nativeID string) string {
 	sum := sha256.Sum256([]byte(id + "\x00" + nativeID))
 	return kvRawBodyPrefix + id + ":" + hex.EncodeToString(sum[:16])
+}
+
+func folderCacheKVKey(id, folder string) string {
+	return kvFolderCachePrefix + id + ":" + folder
+}
+
+func foldersListKVKey(id string) string {
+	return kvFoldersListPrefix + id
+}
+
+type cachedFolderPage struct {
+	Messages   []MessageSummary `json:"messages"`
+	NextCursor string           `json:"next_cursor,omitempty"`
+	Total      int              `json:"total"`
+}
+
+func (s *StoreAndSync) GetCachedFolders(ctx context.Context, accountID string) ([]Folder, bool) {
+	raw, ok, err := s.platform.KVGet(ctx, foldersListKVKey(accountID))
+	if err != nil || !ok || len(raw) == 0 {
+		return nil, false
+	}
+	var folders []Folder
+	if err := json.Unmarshal(raw, &folders); err != nil {
+		return nil, false
+	}
+	return folders, true
+}
+
+func (s *StoreAndSync) PutCachedFolders(ctx context.Context, accountID string, folders []Folder) {
+	if len(folders) == 0 {
+		return
+	}
+	if raw, err := json.Marshal(folders); err == nil {
+		_ = s.platform.KVPut(ctx, foldersListKVKey(accountID), raw, folderCacheTTLSec)
+	}
+}
+
+func (s *StoreAndSync) GetCachedFolderPage(ctx context.Context, accountID, folder string) ([]MessageSummary, string, int, bool) {
+	raw, ok, err := s.platform.KVGet(ctx, folderCacheKVKey(accountID, folder))
+	if err != nil || !ok || len(raw) == 0 {
+		return nil, "", 0, false
+	}
+	var page cachedFolderPage
+	if err := json.Unmarshal(raw, &page); err != nil {
+		return nil, "", 0, false
+	}
+	for i := range page.Messages {
+		if page.Messages[i].Snippet != "" {
+			page.Messages[i].Snippet = html.UnescapeString(page.Messages[i].Snippet)
+		}
+	}
+	return page.Messages, page.NextCursor, page.Total, true
+}
+
+func (s *StoreAndSync) PutCachedFolderPage(ctx context.Context, accountID, folder string, msgs []MessageSummary, nextCursor string, total int) {
+	raw, err := json.Marshal(cachedFolderPage{
+		Messages:   msgs,
+		NextCursor: nextCursor,
+		Total:      total,
+	})
+	if err != nil {
+		return
+	}
+	_ = s.platform.KVPut(ctx, folderCacheKVKey(accountID, folder), raw, folderCacheTTLSec)
+}
+
+func (s *StoreAndSync) InvalidateAccountFolderCaches(ctx context.Context, accountID string, includeFolders bool) {
+	if includeFolders {
+		_ = s.platform.KVDelete(ctx, foldersListKVKey(accountID))
+	}
+	keys, err := s.platform.KVList(ctx, kvFolderCachePrefix+accountID+":", 200)
+	if err != nil {
+		return
+	}
+	for _, k := range keys {
+		_ = s.platform.KVDelete(ctx, k)
+	}
 }
 
 func (s *StoreAndSync) SaveAccount(ctx context.Context, acct *LinkedAccount) error {
@@ -216,6 +296,7 @@ func (s *StoreAndSync) UpdateLocalReadState(ctx context.Context, accountID strin
 			}
 		}
 	}
+	s.InvalidateAccountFolderCaches(ctx, accountID, true)
 }
 
 func (s *StoreAndSync) UpdateLocalStarredState(ctx context.Context, accountID string, ids []string, starred bool) {
@@ -239,6 +320,7 @@ func (s *StoreAndSync) UpdateLocalStarredState(ctx context.Context, accountID st
 			}
 		}
 	}
+	s.InvalidateAccountFolderCaches(ctx, accountID, false)
 }
 
 func (s *StoreAndSync) DeleteLocalIndexedMessages(ctx context.Context, accountID string, ids []string) {
@@ -259,6 +341,7 @@ func (s *StoreAndSync) DeleteLocalIndexedMessages(ctx context.Context, accountID
 		_ = s.platform.KVDelete(ctx, bodyKVKey(accountID, id))
 		_ = s.platform.KVDelete(ctx, rawBodyKVKey(accountID, id))
 	}
+	s.InvalidateAccountFolderCaches(ctx, accountID, true)
 }
 
 func (s *StoreAndSync) mutateAccountIndexes(ctx context.Context, accountID string, fn func([]MessageSummary) []MessageSummary) {
@@ -381,6 +464,7 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 	acct.ConsecutiveFailures = 0
 	acct.NextRetryUnix = 0
 	_ = s.SaveAccount(ctx, acct)
+	s.InvalidateAccountFolderCaches(ctx, acct.ID, true)
 	return totalSynced, nil
 }
 
