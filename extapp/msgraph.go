@@ -1,0 +1,331 @@
+package extapp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
+)
+
+const defaultMSGraphBaseURL = "https://graph.microsoft.com/v1.0"
+
+// MSGraphClient implements Microsoft Graph Mail API operations via Platform.DoHTTPRequest.
+type MSGraphClient struct {
+	platform Platform
+	baseURL  string
+	token    string
+}
+
+func NewMSGraphClient(platform Platform, baseURL, token string) *MSGraphClient {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = defaultMSGraphBaseURL
+	}
+	return &MSGraphClient{
+		platform: platform,
+		baseURL:  base,
+		token:    token,
+	}
+}
+
+func (m *MSGraphClient) doJSON(ctx context.Context, method, pathOrURL string, body any, dst any) error {
+	targetURL := pathOrURL
+	if !strings.HasPrefix(pathOrURL, "http://") && !strings.HasPrefix(pathOrURL, "https://") {
+		targetURL = m.baseURL + pathOrURL
+	} else if !strings.HasPrefix(pathOrURL, m.baseURL) {
+		return fmt.Errorf("msgraph cursor origin mismatch")
+	}
+	headers := map[string]string{
+		"Authorization": "Bearer " + m.token,
+		"Accept":        "application/json",
+	}
+	var bodyB64 string
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		bodyB64 = encodeB64(raw)
+		headers["Content-Type"] = "application/json"
+	}
+	resp, err := m.platform.DoHTTPRequest(ctx, plugingo.OutboundHTTPRequest{
+		Method:    method,
+		URL:       targetURL,
+		Headers:   headers,
+		BodyB64:   bodyB64,
+		TimeoutMS: 20000,
+	})
+	if err != nil {
+		return err
+	}
+	if resp.Error != "" {
+		return fmt.Errorf("msgraph http error: %s", resp.Error)
+	}
+	rawResp, err := decodeB64(resp.BodyB64)
+	if err != nil {
+		return err
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return fmt.Errorf("msgraph api status %d: %s", resp.Status, string(rawResp))
+	}
+	if dst != nil && len(rawResp) > 0 {
+		return json.Unmarshal(rawResp, dst)
+	}
+	return nil
+}
+
+type msGraphFolder struct {
+	ID              string `json:"id"`
+	DisplayName     string `json:"displayName"`
+	TotalItemCount  int    `json:"totalItemCount"`
+	UnreadItemCount int    `json:"unreadItemCount"`
+}
+
+func (m *MSGraphClient) ListFolders(ctx context.Context) ([]Folder, error) {
+	var resp struct {
+		Value []msGraphFolder `json:"value"`
+	}
+	if err := m.doJSON(ctx, http.MethodGet, "/me/mailFolders?$top=100", nil, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]Folder, 0, len(resp.Value))
+	for _, f := range resp.Value {
+		out = append(out, Folder{
+			ID:          f.ID,
+			Name:        f.DisplayName,
+			SpecialUse:  msGraphFolderSpecialUse(f.DisplayName),
+			TotalCount:  f.TotalItemCount,
+			UnreadCount: f.UnreadItemCount,
+		})
+	}
+	return out, nil
+}
+
+func msGraphFolderSpecialUse(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "inbox":
+		return `\Inbox`
+	case "sent items", "sent":
+		return `\Sent`
+	case "drafts":
+		return `\Drafts`
+	case "deleted items", "trash":
+		return `\Trash`
+	case "junk email", "spam":
+		return `\Junk`
+	default:
+		return ""
+	}
+}
+
+type msGraphEmailAddr struct {
+	EmailAddress struct {
+		Name    string `json:"name"`
+		Address string `json:"address"`
+	} `json:"emailAddress"`
+}
+
+type msGraphBody struct {
+	ContentType string `json:"contentType"`
+	Content     string `json:"content"`
+}
+
+type msGraphMessage struct {
+	ID                string             `json:"id"`
+	ConversationID    string             `json:"conversationId"`
+	Subject           string             `json:"subject"`
+	BodyPreview       string             `json:"bodyPreview"`
+	IsRead            bool               `json:"isRead"`
+	HasAttachments    bool               `json:"hasAttachments"`
+	ReceivedDateTime  string             `json:"receivedDateTime"`
+	SentDateTime      string             `json:"sentDateTime"`
+	InternetMessageID string             `json:"internetMessageId"`
+	From              *msGraphEmailAddr  `json:"from"`
+	ToRecipients      []msGraphEmailAddr `json:"toRecipients"`
+	CcRecipients      []msGraphEmailAddr `json:"ccRecipients"`
+	Body              *msGraphBody       `json:"body"`
+	Flag              *struct {
+		FlagStatus string `json:"flagStatus"`
+	} `json:"flag"`
+	Removed *struct {
+		Reason string `json:"reason"`
+	} `json:"@removed"`
+}
+
+func (m *MSGraphClient) ListMessages(ctx context.Context, folder, query, cursor string, limit int) ([]MessageSummary, string, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	target := cursor
+	if target == "" {
+		q := url.Values{}
+		q.Set("$top", strconv.Itoa(limit))
+		q.Set("$orderby", "receivedDateTime desc")
+		if query != "" {
+			q.Set("$search", `"`+strings.ReplaceAll(query, `"`, "")+`"`)
+		}
+		if folder != "" && !strings.EqualFold(folder, "ALL") {
+			target = "/me/mailFolders/" + url.PathEscape(folder) + "/messages?" + q.Encode()
+		} else {
+			target = "/me/messages?" + q.Encode()
+		}
+	}
+	var resp struct {
+		Value    []msGraphMessage `json:"value"`
+		NextLink string           `json:"@odata.nextLink"`
+	}
+	if err := m.doJSON(ctx, http.MethodGet, target, nil, &resp); err != nil {
+		return nil, "", err
+	}
+	out := make([]MessageSummary, 0, len(resp.Value))
+	for _, gm := range resp.Value {
+		out = append(out, msGraphToSummary(gm, folder))
+	}
+	return out, resp.NextLink, nil
+}
+
+func (m *MSGraphClient) GetMessage(ctx context.Context, id string) (*MessageDetail, error) {
+	var gm msGraphMessage
+	if err := m.doJSON(ctx, http.MethodGet, "/me/messages/"+url.PathEscape(id), nil, &gm); err != nil {
+		return nil, err
+	}
+	detail := &MessageDetail{
+		MessageSummary: msGraphToSummary(gm, ""),
+		Cc:             toGraphAddrs(gm.CcRecipients),
+	}
+	if gm.Body != nil {
+		if strings.EqualFold(gm.Body.ContentType, "html") {
+			detail.HTMLBody = gm.Body.Content
+		} else {
+			detail.TextBody = gm.Body.Content
+		}
+	}
+	return detail, nil
+}
+
+func (m *MSGraphClient) MarkRead(ctx context.Context, ids []string, read bool) error {
+	for _, id := range ids {
+		if err := m.doJSON(ctx, http.MethodPatch, "/me/messages/"+url.PathEscape(id), map[string]any{"isRead": read}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *MSGraphClient) DeleteMessages(ctx context.Context, ids []string) error {
+	for _, id := range ids {
+		if err := m.doJSON(ctx, http.MethodDelete, "/me/messages/"+url.PathEscape(id), nil, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *MSGraphClient) SendMessage(ctx context.Context, req SendMessageRequest) error {
+	toRecipients := make([]map[string]any, 0, len(req.To))
+	for _, addr := range req.To {
+		toRecipients = append(toRecipients, map[string]any{"emailAddress": map[string]string{"address": addr}})
+	}
+	ccRecipients := make([]map[string]any, 0, len(req.Cc))
+	for _, addr := range req.Cc {
+		ccRecipients = append(ccRecipients, map[string]any{"emailAddress": map[string]string{"address": addr}})
+	}
+	contentType := "Text"
+	content := req.TextBody
+	if req.HTMLBody != "" {
+		contentType = "HTML"
+		content = req.HTMLBody
+	}
+	payload := map[string]any{
+		"message": map[string]any{
+			"subject":      req.Subject,
+			"body":         map[string]string{"contentType": contentType, "content": content},
+			"toRecipients": toRecipients,
+			"ccRecipients": ccRecipients,
+		},
+		"saveToSentItems": true,
+	}
+	return m.doJSON(ctx, http.MethodPost, "/me/sendMail", payload, nil)
+}
+
+func (m *MSGraphClient) SyncDelta(ctx context.Context, folder, cursor string, limit int) (msgs []MessageSummary, deletedIDs []string, nextCursor string, err error) {
+	if folder == "" {
+		folder = "Inbox"
+	}
+	target := cursor
+	if target == "" {
+		if limit <= 0 || limit > 100 {
+			limit = 50
+		}
+		target = fmt.Sprintf("/me/mailFolders/%s/messages/delta?$top=%d", url.PathEscape(folder), limit)
+	}
+	var resp struct {
+		Value     []msGraphMessage `json:"value"`
+		NextLink  string           `json:"@odata.nextLink"`
+		DeltaLink string           `json:"@odata.deltaLink"`
+	}
+	if err := m.doJSON(ctx, http.MethodGet, target, nil, &resp); err != nil {
+		return nil, nil, "", err
+	}
+	for _, gm := range resp.Value {
+		if gm.Removed != nil {
+			deletedIDs = append(deletedIDs, gm.ID)
+			continue
+		}
+		msgs = append(msgs, msGraphToSummary(gm, folder))
+	}
+	nextCursor = resp.DeltaLink
+	if nextCursor == "" {
+		nextCursor = resp.NextLink
+	}
+	return msgs, deletedIDs, nextCursor, nil
+}
+
+func msGraphToSummary(gm msGraphMessage, folder string) MessageSummary {
+	s := MessageSummary{
+		ProviderNativeID: gm.ID,
+		ThreadID:         gm.ConversationID,
+		Subject:          gm.Subject,
+		Snippet:          gm.BodyPreview,
+		Read:             gm.IsRead,
+		HasAttachments:   gm.HasAttachments,
+		MessageID:        gm.InternetMessageID,
+		To:               toGraphAddrs(gm.ToRecipients),
+	}
+	if folder != "" {
+		s.FolderLabels = []string{folder}
+	}
+	if gm.From != nil && gm.From.EmailAddress.Address != "" {
+		s.From = []Address{{Name: gm.From.EmailAddress.Name, Email: gm.From.EmailAddress.Address}}
+	}
+	if gm.Flag != nil && strings.EqualFold(gm.Flag.FlagStatus, "flagged") {
+		s.Starred = true
+	}
+	if gm.ReceivedDateTime != "" {
+		if dt, err := time.Parse(time.RFC3339, gm.ReceivedDateTime); err == nil {
+			utc := dt.UTC()
+			s.Date = &utc
+			s.InternalDate = &utc
+		}
+	}
+	return s
+}
+
+func toGraphAddrs(in []msGraphEmailAddr) []Address {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Address, 0, len(in))
+	for _, item := range in {
+		if item.EmailAddress.Address != "" {
+			out = append(out, Address{Name: item.EmailAddress.Name, Email: item.EmailAddress.Address})
+		}
+	}
+	return out
+}

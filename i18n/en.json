@@ -1,0 +1,8 @@
+{
+  "plugin.external_mail.action.sync_now": "Sync External Mailboxes Now",
+  "plugin.external_mail.sync.completed": "External mailbox sync completed",
+  "plugin.external_mail.error.disabled": "External mail plugin is disabled",
+  "plugin.external_mail.error.unauthorized": "Mailbox authorization required",
+  "plugin.external_mail.error.account_not_found": "Linked external account not found",
+  "plugin.external_mail.error.oauth_disabled": "External OAuth provider is not configured or disabled"
+}

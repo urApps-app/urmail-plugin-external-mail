@@ -1,0 +1,113 @@
+{
+  "id": "external-mail",
+  "name": "External Mail Sync",
+  "version": "1.0.0",
+  "publisher": "urmail-official",
+  "description": "Connect and synchronize external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.",
+  "license": "AGPL-3.0",
+  "min_host_version": "1.0.0",
+  "wasm": {
+    "memory_max_mb": 64,
+    "call_timeout_ms": 60000,
+    "tick_timeout_ms": 30000,
+    "max_instances": 8
+  },
+  "scopes": [],
+  "delegated_scopes": [],
+  "events": [],
+  "routes": [],
+  "allowed_hosts": [
+    "*"
+  ],
+  "ticks": [
+    {
+      "name": "sync_external_mail",
+      "interval": "5m"
+    }
+  ],
+  "actions": [
+    {
+      "id": "sync_now",
+      "label_key": "plugin.external_mail.action.sync_now",
+      "kind": "primary"
+    }
+  ],
+  "hooks": [],
+  "ui_slots": [],
+  "config_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "External Mail Sync Configuration",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "sync_interval_seconds": {
+        "type": "integer",
+        "title": "Sync Interval (seconds)",
+        "description": "Interval between automatic background sync runs.",
+        "default": 300
+      },
+      "sync_window_days": {
+        "type": "integer",
+        "title": "Sync Window (days)",
+        "description": "Default lookback window in days for initial external mailbox indexing.",
+        "default": 90
+      },
+      "body_cache_ttl_seconds": {
+        "type": "integer",
+        "title": "Body Cache TTL (seconds)",
+        "description": "Time-to-live for cached external message bodies in plugin KV.",
+        "default": 1209600
+      },
+      "google_enabled": {
+        "type": "boolean",
+        "title": "Enable Google BYO OAuth",
+        "description": "Allow mailbox users to link Gmail accounts via OAuth 2.0.",
+        "default": false
+      },
+      "google_client_id": {
+        "type": "string",
+        "title": "Google OAuth Client ID",
+        "description": "Client ID from Google Cloud Console."
+      },
+      "google_client_secret": {
+        "type": "string",
+        "title": "Google OAuth Client Secret",
+        "description": "Client Secret from Google Cloud Console.",
+        "format": "password"
+      },
+      "google_redirect_uri": {
+        "type": "string",
+        "title": "Google OAuth Redirect URI",
+        "description": "HTTPS callback URL ending with /api/v1/oauth/external/callback."
+      },
+      "msgraph_enabled": {
+        "type": "boolean",
+        "title": "Enable Microsoft BYO OAuth",
+        "description": "Allow mailbox users to link Outlook / Microsoft 365 accounts via OAuth 2.0.",
+        "default": false
+      },
+      "msgraph_client_id": {
+        "type": "string",
+        "title": "Microsoft OAuth Client ID",
+        "description": "Application (client) ID from Microsoft Entra ID."
+      },
+      "msgraph_client_secret": {
+        "type": "string",
+        "title": "Microsoft OAuth Client Secret",
+        "description": "Client secret from Microsoft Entra ID.",
+        "format": "password"
+      },
+      "msgraph_redirect_uri": {
+        "type": "string",
+        "title": "Microsoft OAuth Redirect URI",
+        "description": "HTTPS callback URL ending with /api/v1/oauth/external/callback."
+      },
+      "allow_private_endpoints": {
+        "type": "boolean",
+        "title": "Allow Private Endpoints",
+        "description": "Permit connections to explicitly allowlisted private network endpoints.",
+        "default": false
+      }
+    }
+  }
+}

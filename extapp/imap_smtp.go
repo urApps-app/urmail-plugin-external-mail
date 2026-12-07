@@ -1,0 +1,291 @@
+package extapp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
+)
+
+// IMAPSMTPClient implements generic external IMAP/SMTP operations via
+// Platform.MailIMAPOp and Platform.MailSMTPSend host functions.
+type IMAPSMTPClient struct {
+	platform Platform
+	acct     LinkedAccount
+}
+
+func NewIMAPSMTPClient(platform Platform, acct LinkedAccount) *IMAPSMTPClient {
+	return &IMAPSMTPClient{platform: platform, acct: acct}
+}
+
+func (c *IMAPSMTPClient) baseIMAPReq(op string) plugingo.IMAPOpRequest {
+	user := strings.TrimSpace(c.acct.Username)
+	if user == "" {
+		user = strings.TrimSpace(c.acct.Email)
+	}
+	authMethod := "plain"
+	if c.acct.AccessToken != "" && c.acct.Password == "" {
+		authMethod = "xoauth2"
+	}
+	return plugingo.IMAPOpRequest{
+		Host:        c.acct.IMAPHost,
+		Port:        c.acct.IMAPPort,
+		TLSMode:     c.acct.IMAPTLSMode,
+		Username:    user,
+		Password:    c.acct.Password,
+		AccessToken: c.acct.AccessToken,
+		AuthMethod:  authMethod,
+		Op:          op,
+	}
+}
+
+func (c *IMAPSMTPClient) ListFolders(ctx context.Context) ([]Folder, error) {
+	req := c.baseIMAPReq("list_folders")
+	resp, err := c.platform.MailIMAPOp(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		return nil, errors.New(resp.Error)
+	}
+	out := make([]Folder, 0, len(resp.Folders))
+	for _, f := range resp.Folders {
+		out = append(out, Folder{
+			ID:          f.Name,
+			Name:        f.Name,
+			Delimiter:   f.Delimiter,
+			Flags:       f.Flags,
+			TotalCount:  f.Total,
+			UnreadCount: f.Unread,
+			UIDValidity: f.UIDValidity,
+		})
+	}
+	return out, nil
+}
+
+func (c *IMAPSMTPClient) ListMessages(ctx context.Context, folder string, limit, offset int) ([]MessageSummary, int, error) {
+	if folder == "" {
+		folder = "INBOX"
+	}
+	req := c.baseIMAPReq("fetch_headers")
+	req.Folder = folder
+	req.Limit = limit
+	req.Offset = offset
+	resp, err := c.platform.MailIMAPOp(ctx, req)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !resp.OK {
+		return nil, 0, errors.New(resp.Error)
+	}
+	out := make([]MessageSummary, 0, len(resp.Messages))
+	for _, m := range resp.Messages {
+		out = append(out, imapMsgToSummary(folder, m))
+	}
+	return out, resp.Total, nil
+}
+
+func (c *IMAPSMTPClient) GetMessage(ctx context.Context, nativeID string) (*MessageDetail, error) {
+	folder, uid, err := parseIMAPNativeID(nativeID)
+	if err != nil {
+		return nil, err
+	}
+	req := c.baseIMAPReq("fetch_body")
+	req.Folder = folder
+	req.UID = uid
+	resp, err := c.platform.MailIMAPOp(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		return nil, errors.New(resp.Error)
+	}
+	raw, err := decodeB64(resp.BodyB64)
+	if err != nil {
+		return nil, err
+	}
+	var summary MessageSummary
+	if len(resp.Messages) > 0 {
+		summary = imapMsgToSummary(folder, resp.Messages[0])
+	} else {
+		summary = MessageSummary{ProviderNativeID: nativeID, FolderLabels: []string{folder}}
+	}
+	detail := parseRawRFC2822Detail(raw, summary)
+	return &detail, nil
+}
+
+func (c *IMAPSMTPClient) MarkRead(ctx context.Context, nativeIDs []string, read bool) error {
+	byFolder := groupIMAPNativeIDs(nativeIDs)
+	for folder, uids := range byFolder {
+		req := c.baseIMAPReq("mark_read")
+		req.Folder = folder
+		req.UIDs = uids
+		req.Read = read
+		resp, err := c.platform.MailIMAPOp(ctx, req)
+		if err != nil {
+			return err
+		}
+		if !resp.OK {
+			return errors.New(resp.Error)
+		}
+	}
+	return nil
+}
+
+func (c *IMAPSMTPClient) DeleteMessages(ctx context.Context, nativeIDs []string) error {
+	byFolder := groupIMAPNativeIDs(nativeIDs)
+	for folder, uids := range byFolder {
+		req := c.baseIMAPReq("delete")
+		req.Folder = folder
+		req.UIDs = uids
+		resp, err := c.platform.MailIMAPOp(ctx, req)
+		if err != nil {
+			return err
+		}
+		if !resp.OK {
+			return errors.New(resp.Error)
+		}
+	}
+	return nil
+}
+
+func (c *IMAPSMTPClient) SendMessage(ctx context.Context, from string, sendReq SendMessageRequest) error {
+	user := strings.TrimSpace(c.acct.Username)
+	if user == "" {
+		user = strings.TrimSpace(c.acct.Email)
+	}
+	if from == "" {
+		from = c.acct.Email
+	}
+	authMethod := "plain"
+	if c.acct.AccessToken != "" && c.acct.Password == "" {
+		authMethod = "xoauth2"
+	}
+	rawMIME := buildRFC2822Message(from, sendReq)
+	resp, err := c.platform.MailSMTPSend(ctx, plugingo.SMTPSendRequest{
+		Host:          c.acct.SMTPHost,
+		Port:          c.acct.SMTPPort,
+		TLSMode:       c.acct.SMTPTLSMode,
+		Username:      user,
+		Password:      c.acct.Password,
+		AccessToken:   c.acct.AccessToken,
+		AuthMethod:    authMethod,
+		From:          from,
+		To:            sendReq.To,
+		Cc:            sendReq.Cc,
+		Bcc:           sendReq.Bcc,
+		RawMessageB64: encodeB64(rawMIME),
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return errors.New(resp.Error)
+	}
+	return nil
+}
+
+func (c *IMAPSMTPClient) SyncDelta(ctx context.Context, folder string, cursor SyncCursorState, limit int) ([]MessageSummary, SyncCursorState, error) {
+	if folder == "" {
+		folder = "INBOX"
+	}
+	req := c.baseIMAPReq("sync_uids")
+	req.Folder = folder
+	req.SinceUID = cursor.LastUID
+	req.UIDValidity = cursor.UIDValidity
+	req.Limit = limit
+	resp, err := c.platform.MailIMAPOp(ctx, req)
+	if err != nil {
+		return nil, cursor, err
+	}
+	if !resp.OK {
+		return nil, cursor, errors.New(resp.Error)
+	}
+	maxUID := cursor.LastUID
+	if resp.UIDValidity != 0 && resp.UIDValidity != cursor.UIDValidity {
+		maxUID = 0
+	}
+	msgs := make([]MessageSummary, 0, len(resp.Messages))
+	for _, m := range resp.Messages {
+		if m.UID > maxUID {
+			maxUID = m.UID
+		}
+		msgs = append(msgs, imapMsgToSummary(folder, m))
+	}
+	next := SyncCursorState{
+		Folder:      folder,
+		UIDValidity: resp.UIDValidity,
+		LastUID:     maxUID,
+		UpdatedUnix: c.platform.NowUnix(),
+	}
+	return msgs, next, nil
+}
+
+func formatIMAPNativeID(folder string, uid uint32) string {
+	return fmt.Sprintf("%s:%d", folder, uid)
+}
+
+func parseIMAPNativeID(nativeID string) (string, uint32, error) {
+	idx := strings.LastIndexByte(nativeID, ':')
+	if idx <= 0 || idx == len(nativeID)-1 {
+		if uid, err := strconv.ParseUint(nativeID, 10, 32); err == nil && uid > 0 {
+			return "INBOX", uint32(uid), nil
+		}
+		return "", 0, fmt.Errorf("invalid imap native id %q", nativeID)
+	}
+	folder := nativeID[:idx]
+	uid, err := strconv.ParseUint(nativeID[idx+1:], 10, 32)
+	if err != nil || uid == 0 {
+		return "", 0, fmt.Errorf("invalid imap uid in %q", nativeID)
+	}
+	return folder, uint32(uid), nil
+}
+
+func groupIMAPNativeIDs(ids []string) map[string][]uint32 {
+	out := make(map[string][]uint32)
+	for _, id := range ids {
+		folder, uid, err := parseIMAPNativeID(id)
+		if err != nil {
+			continue
+		}
+		out[folder] = append(out[folder], uid)
+	}
+	return out
+}
+
+func imapMsgToSummary(folder string, m plugingo.IMAPMessage) MessageSummary {
+	s := MessageSummary{
+		ProviderNativeID: formatIMAPNativeID(folder, m.UID),
+		FolderLabels:     []string{folder},
+		Subject:          m.Subject,
+		From:             parseAddressList(m.From),
+		Flags:            m.Flags,
+		Read:             m.Read,
+		Starred:          m.Starred,
+		HasAttachments:   m.HasAttachments,
+		SizeBytes:        m.SizeBytes,
+		MessageID:        m.MessageID,
+		InReplyTo:        m.InReplyTo,
+		UIDValidity:      m.UIDValidity,
+	}
+	for _, to := range m.To {
+		s.To = append(s.To, Address{Email: to})
+	}
+	if m.Date != "" {
+		if dt, err := time.Parse(time.RFC3339, m.Date); err == nil {
+			utc := dt.UTC()
+			s.Date = &utc
+		}
+	}
+	if m.InternalDate != "" {
+		if dt, err := time.Parse(time.RFC3339, m.InternalDate); err == nil {
+			utc := dt.UTC()
+			s.InternalDate = &utc
+		}
+	}
+	return s
+}

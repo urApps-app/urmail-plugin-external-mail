@@ -1,0 +1,8 @@
+{
+  "plugin.external_mail.action.sync_now": "立即同步外部邮箱",
+  "plugin.external_mail.sync.completed": "外部邮箱同步已完成",
+  "plugin.external_mail.error.disabled": "外部邮箱插件未启用",
+  "plugin.external_mail.error.unauthorized": "需要邮箱会话授权",
+  "plugin.external_mail.error.account_not_found": "未找到关联的外部邮箱账号",
+  "plugin.external_mail.error.oauth_disabled": "外部 OAuth 提供商未配置或未启用"
+}

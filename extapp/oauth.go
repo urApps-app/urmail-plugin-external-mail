@@ -1,0 +1,343 @@
+package extapp
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
+)
+
+const (
+	ExternalOAuthCallbackPath = "/api/v1/oauth/external/callback"
+
+	defaultGoogleAuthURL  = "https://accounts.google.com/o/oauth2/v2/auth"
+	defaultGoogleTokenURL = "https://oauth2.googleapis.com/token" //nolint:gosec // public OAuth2 endpoint
+	defaultMSAuthURL      = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+	defaultMSTokenURL     = "https://login.microsoftonline.com/common/oauth2/v2.0/token" //nolint:gosec // public OAuth2 endpoint
+
+	kvOAuthSecretKey = "oauth:state_secret"
+	kvOAuthAppPrefix = "oauth:app:"
+	defaultStateTTL  = int64(600)
+)
+
+// OAuthAppConfig represents a BYO Google or Microsoft OAuth app configuration.
+type OAuthAppConfig struct {
+	Provider     string `json:"provider"`
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret,omitempty"`
+	RedirectURI  string `json:"redirect_uri"`
+	Enabled      bool   `json:"enabled"`
+}
+
+// OAuthStartRequest starts a BYO OAuth 2.0 authorization flow.
+type OAuthStartRequest struct {
+	Provider    string `json:"provider"`
+	RedirectURI string `json:"redirect_uri,omitempty"`
+	LoginHint   string `json:"login_hint,omitempty"`
+}
+
+// OAuthStartResult returns the authorization URL and signed state.
+type OAuthStartResult struct {
+	AuthURL string `json:"auth_url"`
+	State   string `json:"state"`
+}
+
+// OAuthCallbackRequest completes a BYO OAuth 2.0 callback.
+type OAuthCallbackRequest struct {
+	Code  string `json:"code"`
+	State string `json:"state"`
+}
+
+type oauthStatePayload struct {
+	MailboxID   int64  `json:"mailbox_id"`
+	Provider    string `json:"provider"`
+	RedirectURI string `json:"redirect_uri"`
+	Nonce       string `json:"nonce"`
+	IssuedAt    int64  `json:"issued_at"`
+	ExpiresAt   int64  `json:"expires_at"`
+}
+
+type oauthTokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int64  `json:"expires_in"`
+	TokenType    string `json:"token_type"`
+	Scope        string `json:"scope"`
+	Error        string `json:"error"`
+	ErrorDesc    string `json:"error_description"`
+}
+
+// BYOOAuthManager manages Google and Microsoft BYO OAuth apps and token flows.
+type BYOOAuthManager struct {
+	platform Platform
+}
+
+func NewBYOOAuthManager(platform Platform) *BYOOAuthManager {
+	return &BYOOAuthManager{platform: platform}
+}
+
+func (m *BYOOAuthManager) stateSecret(ctx context.Context) ([]byte, error) {
+	if raw, ok, err := m.platform.KVGet(ctx, kvOAuthSecretKey); err == nil && ok && len(raw) >= 16 {
+		return raw, nil
+	}
+	sec := m.platform.RandomBytes(32)
+	if len(sec) < 16 {
+		return nil, errors.New("failed to generate oauth state secret")
+	}
+	_ = m.platform.KVPut(ctx, kvOAuthSecretKey, sec, 0)
+	return sec, nil
+}
+
+func validateOAuthRedirectURI(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("redirect_uri must be a valid https URL")
+	}
+	if u.Path != ExternalOAuthCallbackPath {
+		return fmt.Errorf("redirect_uri path must be %s", ExternalOAuthCallbackPath)
+	}
+	return nil
+}
+
+func (m *BYOOAuthManager) SaveApp(ctx context.Context, req OAuthAppConfig) (*OAuthAppConfig, error) {
+	prov := normalizeOAuthProvider(req.Provider)
+	if prov == "" {
+		return nil, fmt.Errorf("unsupported oauth provider %q", req.Provider)
+	}
+	if strings.TrimSpace(req.ClientID) == "" {
+		return nil, errors.New("client_id is required")
+	}
+	if err := validateOAuthRedirectURI(req.RedirectURI); err != nil {
+		return nil, err
+	}
+	if req.ClientSecret == "" {
+		if existing, err := m.GetApp(ctx, prov, PluginConfig{}); err == nil && existing != nil {
+			req.ClientSecret = existing.ClientSecret
+		}
+	}
+	req.Provider = prov
+	raw, _ := json.Marshal(req)
+	if err := m.platform.KVPut(ctx, kvOAuthAppPrefix+prov, raw, 0); err != nil {
+		return nil, err
+	}
+	cp := req
+	cp.ClientSecret = ""
+	return &cp, nil
+}
+
+func (m *BYOOAuthManager) GetApp(ctx context.Context, provider string, cfg PluginConfig) (*OAuthAppConfig, error) {
+	prov := normalizeOAuthProvider(provider)
+	if prov == "" {
+		return nil, fmt.Errorf("unsupported oauth provider %q", provider)
+	}
+	if raw, ok, err := m.platform.KVGet(ctx, kvOAuthAppPrefix+prov); err == nil && ok && len(raw) > 0 {
+		var app OAuthAppConfig
+		if err := json.Unmarshal(raw, &app); err == nil {
+			return &app, nil
+		}
+	}
+	// Fallback to plugin config schema values.
+	switch prov {
+	case ProviderGmail:
+		if cfg.GoogleEnabled && cfg.GoogleClientID != "" {
+			return &OAuthAppConfig{
+				Provider:     ProviderGmail,
+				ClientID:     cfg.GoogleClientID,
+				ClientSecret: cfg.GoogleClientSecret,
+				RedirectURI:  cfg.GoogleRedirectURI,
+				Enabled:      true,
+			}, nil
+		}
+	case ProviderMSGraph:
+		if cfg.MSGraphEnabled && cfg.MSGraphClientID != "" {
+			return &OAuthAppConfig{
+				Provider:     ProviderMSGraph,
+				ClientID:     cfg.MSGraphClientID,
+				ClientSecret: cfg.MSGraphClientSecret,
+				RedirectURI:  cfg.MSGraphRedirectURI,
+				Enabled:      true,
+			}, nil
+		}
+	}
+	return nil, errors.New("oauth app not configured or disabled")
+}
+
+func (m *BYOOAuthManager) StartAuth(ctx context.Context, mailboxID int64, cfg PluginConfig, req OAuthStartRequest) (*OAuthStartResult, error) {
+	prov := normalizeOAuthProvider(req.Provider)
+	app, err := m.GetApp(ctx, prov, cfg)
+	if err != nil || !app.Enabled {
+		return nil, errors.New("oauth app not configured or disabled")
+	}
+	redirectURI := strings.TrimSpace(req.RedirectURI)
+	if redirectURI == "" {
+		redirectURI = app.RedirectURI
+	}
+	if err := validateOAuthRedirectURI(redirectURI); err != nil {
+		return nil, err
+	}
+
+	now := m.platform.NowUnix()
+	nonce := hex.EncodeToString(m.platform.RandomBytes(12))
+	stateObj := oauthStatePayload{
+		MailboxID:   mailboxID,
+		Provider:    prov,
+		RedirectURI: redirectURI,
+		Nonce:       nonce,
+		IssuedAt:    now,
+		ExpiresAt:   now + defaultStateTTL,
+	}
+	stateRaw, _ := json.Marshal(stateObj)
+	secret, err := m.stateSecret(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(stateRaw)
+	sig := mac.Sum(nil)
+	stateStr := base64.RawURLEncoding.EncodeToString(stateRaw) + "." + base64.RawURLEncoding.EncodeToString(sig)
+
+	q := url.Values{}
+	q.Set("client_id", app.ClientID)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("response_type", "code")
+	q.Set("state", stateStr)
+
+	var authBase string
+	if prov == ProviderGmail {
+		authBase = defaultGoogleAuthURL
+		q.Set("scope", "https://mail.google.com/ openid email profile")
+		q.Set("access_type", "offline")
+		q.Set("prompt", "consent")
+	} else {
+		authBase = defaultMSAuthURL
+		q.Set("scope", "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access openid email profile")
+	}
+	if strings.TrimSpace(req.LoginHint) != "" {
+		q.Set("login_hint", strings.TrimSpace(req.LoginHint))
+	}
+
+	return &OAuthStartResult{
+		AuthURL: authBase + "?" + q.Encode(),
+		State:   stateStr,
+	}, nil
+}
+
+func (m *BYOOAuthManager) VerifyState(ctx context.Context, mailboxID int64, stateStr string) (*oauthStatePayload, error) {
+	parts := strings.SplitN(stateStr, ".", 2)
+	if len(parts) != 2 {
+		return nil, errors.New("invalid oauth state format")
+	}
+	payloadRaw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, errors.New("invalid oauth state encoding")
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, errors.New("invalid oauth state signature")
+	}
+	secret, err := m.stateSecret(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(payloadRaw)
+	if !hmac.Equal(mac.Sum(nil), sig) {
+		return nil, errors.New("invalid oauth state signature")
+	}
+	var payload oauthStatePayload
+	if err := json.Unmarshal(payloadRaw, &payload); err != nil {
+		return nil, errors.New("invalid oauth state payload")
+	}
+	if payload.MailboxID != mailboxID {
+		return nil, errors.New("oauth state mailbox mismatch")
+	}
+	if m.platform.NowUnix() > payload.ExpiresAt {
+		return nil, errors.New("oauth state expired")
+	}
+	return &payload, nil
+}
+
+func (m *BYOOAuthManager) ExchangeCode(ctx context.Context, cfg PluginConfig, st *oauthStatePayload, code string) (*oauthTokenResponse, error) {
+	app, err := m.GetApp(ctx, st.Provider, cfg)
+	if err != nil || !app.Enabled {
+		return nil, errors.New("oauth app not configured or disabled")
+	}
+	tokenURL := defaultGoogleTokenURL
+	if st.Provider == ProviderMSGraph {
+		tokenURL = defaultMSTokenURL
+	}
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("code", code)
+	form.Set("redirect_uri", st.RedirectURI)
+	form.Set("client_id", app.ClientID)
+	if app.ClientSecret != "" {
+		form.Set("client_secret", app.ClientSecret)
+	}
+	return m.postTokenForm(ctx, tokenURL, form)
+}
+
+func (m *BYOOAuthManager) RefreshToken(ctx context.Context, cfg PluginConfig, prov, refreshToken string) (*oauthTokenResponse, error) {
+	app, err := m.GetApp(ctx, prov, cfg)
+	if err != nil || !app.Enabled {
+		return nil, errors.New("oauth app not configured or disabled")
+	}
+	tokenURL := defaultGoogleTokenURL
+	if prov == ProviderMSGraph {
+		tokenURL = defaultMSTokenURL
+	}
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", refreshToken)
+	form.Set("client_id", app.ClientID)
+	if app.ClientSecret != "" {
+		form.Set("client_secret", app.ClientSecret)
+	}
+	return m.postTokenForm(ctx, tokenURL, form)
+}
+
+func (m *BYOOAuthManager) postTokenForm(ctx context.Context, tokenURL string, form url.Values) (*oauthTokenResponse, error) {
+	resp, err := m.platform.DoHTTPRequest(ctx, plugingo.OutboundHTTPRequest{
+		Method:    http.MethodPost,
+		URL:       tokenURL,
+		Headers:   map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+		BodyB64:   encodeB64([]byte(form.Encode())),
+		TimeoutMS: 15000,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != "" {
+		return nil, fmt.Errorf("oauth token http error: %s", resp.Error)
+	}
+	raw, err := decodeB64(resp.BodyB64)
+	if err != nil {
+		return nil, err
+	}
+	var tok oauthTokenResponse
+	_ = json.Unmarshal(raw, &tok)
+	if resp.Status < 200 || resp.Status >= 300 || tok.Error != "" {
+		return nil, fmt.Errorf("oauth token exchange failed (%d): %s %s", resp.Status, tok.Error, tok.ErrorDesc)
+	}
+	return &tok, nil
+}
+
+func normalizeOAuthProvider(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "gmail", "google":
+		return ProviderGmail
+	case "msgraph", "microsoft", "outlook":
+		return ProviderMSGraph
+	default:
+		return ""
+	}
+}
