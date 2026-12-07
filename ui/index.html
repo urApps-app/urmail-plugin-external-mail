@@ -334,7 +334,8 @@
         }
       });
 
-      window.parent.postMessage({ type: "urmail:ready", slot: "webmail.settings.nav@1" }, "*");
+      const currentSlot = new URLSearchParams(window.location.search).get("slot") || "workspace.settings.nav@1";
+      window.parent.postMessage({ type: "urmail:ready", slot: currentSlot }, "*");
       notifyResize();
     })();
   </script>
