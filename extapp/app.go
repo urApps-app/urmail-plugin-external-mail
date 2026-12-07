@@ -389,14 +389,36 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 }
 
 func (p *WASMPlugin) listAccountFolders(ctx context.Context, acct *LinkedAccount) ([]Folder, error) {
+	var (
+		folders []Folder
+		err     error
+	)
 	switch acct.Provider {
 	case ProviderGmail:
-		return NewGmailClient(p.platform, "", acct.AccessToken).ListFolders(ctx)
+		folders, err = NewGmailClient(p.platform, "", acct.AccessToken).ListFolders(ctx)
 	case ProviderMSGraph:
-		return NewMSGraphClient(p.platform, "", acct.AccessToken).ListFolders(ctx)
+		folders, err = NewMSGraphClient(p.platform, "", acct.AccessToken).ListFolders(ctx)
 	default:
-		return NewIMAPSMTPClient(p.platform, *acct).ListFolders(ctx)
+		folders, err = NewIMAPSMTPClient(p.platform, *acct).ListFolders(ctx)
 	}
+	if err != nil {
+		return nil, err
+	}
+	for i := range folders {
+		if (folders[i].SpecialUse == `\Inbox` || strings.EqualFold(folders[i].ID, "INBOX")) && folders[i].UnreadCount == 0 {
+			cached := p.sync.loadIndexedMessages(ctx, acct.ID, "INBOX")
+			unread := 0
+			for _, m := range cached {
+				if !m.Read {
+					unread++
+				}
+			}
+			if unread > 0 {
+				folders[i].UnreadCount = unread
+			}
+		}
+	}
+	return folders, nil
 }
 
 func (p *WASMPlugin) listAccountMessages(ctx context.Context, acct *LinkedAccount, folder, q, cursor string, limit, offset int) ([]MessageSummary, string, int, error) {

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -78,8 +79,20 @@ func (g *GmailClient) doJSON(ctx context.Context, method, path string, body any,
 type gmailLabel struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`
+	Type           string `json:"type,omitempty"`
 	MessagesTotal  int    `json:"messagesTotal"`
 	MessagesUnread int    `json:"messagesUnread"`
+}
+
+func isHiddenGmailLabel(id string) bool {
+	switch strings.ToUpper(strings.TrimSpace(id)) {
+	case "CHAT", "UNREAD",
+		"YELLOW_STAR", "ORANGE_STAR", "RED_STAR", "PURPLE_STAR", "BLUE_STAR", "GREEN_STAR",
+		"RED_BANG", "ORANGE_GUILLEMET", "YELLOW_BANG", "GREEN_CHECK", "BLUE_INFO", "PURPLE_QUESTION":
+		return true
+	default:
+		return false
+	}
 }
 
 func (g *GmailClient) ListFolders(ctx context.Context) ([]Folder, error) {
@@ -90,14 +103,30 @@ func (g *GmailClient) ListFolders(ctx context.Context) ([]Folder, error) {
 		return nil, err
 	}
 	out := make([]Folder, 0, len(resp.Labels))
+	inboxIdx := -1
 	for _, lbl := range resp.Labels {
-		out = append(out, Folder{
+		if isHiddenGmailLabel(lbl.ID) {
+			continue
+		}
+		f := Folder{
 			ID:          lbl.ID,
 			Name:        lbl.Name,
 			SpecialUse:  gmailLabelSpecialUse(lbl.ID),
 			TotalCount:  lbl.MessagesTotal,
 			UnreadCount: lbl.MessagesUnread,
-		})
+		}
+		if strings.EqualFold(lbl.ID, "INBOX") {
+			inboxIdx = len(out)
+		}
+		out = append(out, f)
+	}
+	// Gmail's /labels list endpoint omits counts; fetch INBOX detail best-effort.
+	if inboxIdx >= 0 && out[inboxIdx].UnreadCount == 0 && out[inboxIdx].TotalCount == 0 {
+		var detail gmailLabel
+		if err := g.doJSON(ctx, http.MethodGet, "/users/me/labels/INBOX", nil, &detail); err == nil {
+			out[inboxIdx].TotalCount = detail.MessagesTotal
+			out[inboxIdx].UnreadCount = detail.MessagesUnread
+		}
 	}
 	return out, nil
 }
@@ -116,6 +145,18 @@ func gmailLabelSpecialUse(id string) string {
 		return `\Junk`
 	case "STARRED":
 		return `\Flagged`
+	case "IMPORTANT":
+		return `\Important`
+	case "CATEGORY_PERSONAL":
+		return `\CategoryPersonal`
+	case "CATEGORY_SOCIAL":
+		return `\CategorySocial`
+	case "CATEGORY_PROMOTIONS":
+		return `\CategoryPromotions`
+	case "CATEGORY_UPDATES":
+		return `\CategoryUpdates`
+	case "CATEGORY_FORUMS":
+		return `\CategoryForums`
 	default:
 		return ""
 	}
@@ -354,7 +395,7 @@ func gmailToSummary(gm gmailMessage) MessageSummary {
 		ProviderNativeID: gm.ID,
 		ThreadID:         gm.ThreadID,
 		FolderLabels:     gm.LabelIDs,
-		Snippet:          gm.Snippet,
+		Snippet:          html.UnescapeString(gm.Snippet),
 		SizeBytes:        gm.SizeEstimate,
 		Read:             true,
 	}

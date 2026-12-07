@@ -656,3 +656,69 @@ func TestOAuthCallbackPopulatesEmailAndInitialSync(t *testing.T) {
 		t.Fatalf("expected account email alice@gmail.com, got %v", acct["email"])
 	}
 }
+
+func TestGmailListFoldersAndSnippetUnescape(t *testing.T) {
+	plat := newMockPlatform()
+	plat.httpHandler = func(req plugingo.OutboundHTTPRequest) (plugingo.OutboundHTTPResponse, error) {
+		jsonResp := func(v any) plugingo.OutboundHTTPResponse {
+			b, _ := json.Marshal(v)
+			return plugingo.OutboundHTTPResponse{Status: 200, BodyB64: encodeB64(b)}
+		}
+		switch req.URL {
+		case "https://gmail.googleapis.com/gmail/v1/users/me/labels":
+			return jsonResp(map[string]any{
+				"labels": []map[string]any{
+					{"id": "CHAT", "name": "CHAT"},
+					{"id": "UNREAD", "name": "UNREAD"},
+					{"id": "YELLOW_STAR", "name": "YELLOW_STAR"},
+					{"id": "INBOX", "name": "INBOX"},
+					{"id": "IMPORTANT", "name": "IMPORTANT"},
+					{"id": "CATEGORY_PROMOTIONS", "name": "CATEGORY_PROMOTIONS"},
+					{"id": "Label_1", "name": "tourmail"},
+				},
+			}), nil
+		case "https://gmail.googleapis.com/gmail/v1/users/me/labels/INBOX":
+			return jsonResp(map[string]any{
+				"id":             "INBOX",
+				"name":           "INBOX",
+				"messagesTotal":  120,
+				"messagesUnread": 7,
+			}), nil
+		default:
+			return plugingo.OutboundHTTPResponse{Status: 404}, nil
+		}
+	}
+
+	g := NewGmailClient(plat, "", "tok")
+	folders, err := g.ListFolders(context.Background())
+	if err != nil {
+		t.Fatalf("ListFolders failed: %v", err)
+	}
+	if len(folders) != 4 {
+		t.Fatalf("expected 4 visible folders (CHAT/UNREAD/YELLOW_STAR skipped), got %d: %+v", len(folders), folders)
+	}
+	byID := map[string]Folder{}
+	for _, f := range folders {
+		byID[f.ID] = f
+	}
+	if byID["INBOX"].UnreadCount != 7 || byID["INBOX"].TotalCount != 120 {
+		t.Fatalf("expected INBOX counts 7/120, got %+v", byID["INBOX"])
+	}
+	if byID["IMPORTANT"].SpecialUse != `\Important` {
+		t.Fatalf("expected IMPORTANT SpecialUse \\Important, got %q", byID["IMPORTANT"].SpecialUse)
+	}
+	if byID["CATEGORY_PROMOTIONS"].SpecialUse != `\CategoryPromotions` {
+		t.Fatalf("expected CATEGORY_PROMOTIONS SpecialUse \\CategoryPromotions, got %q", byID["CATEGORY_PROMOTIONS"].SpecialUse)
+	}
+	if _, ok := byID["Label_1"]; !ok {
+		t.Fatalf("expected custom label Label_1 (tourmail) preserved")
+	}
+
+	sum := gmailToSummary(gmailMessage{
+		ID:      "m1",
+		Snippet: "You&#39;re almost out &amp; &quot;ready&quot;",
+	})
+	if sum.Snippet != `You're almost out & "ready"` {
+		t.Fatalf("expected unescaped snippet, got %q", sum.Snippet)
+	}
+}

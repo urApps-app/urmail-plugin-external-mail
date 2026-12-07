@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"sort"
 	"strings"
 )
@@ -452,6 +453,11 @@ func (s *StoreAndSync) loadIndexedMessages(ctx context.Context, accountID, folde
 	}
 	var out []MessageSummary
 	_ = json.Unmarshal(raw, &out)
+	for i := range out {
+		if out[i].Snippet != "" {
+			out[i].Snippet = html.UnescapeString(out[i].Snippet)
+		}
+	}
 	return out
 }
 
