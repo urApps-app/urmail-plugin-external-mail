@@ -2,6 +2,8 @@ package extapp
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -156,36 +158,55 @@ func TestCredentialEncryptionAndBackwardCompat(t *testing.T) {
 		t.Fatalf("SaveAccount mutated in-memory credentials: %+v", acct)
 	}
 
-	// KV must have sys:cred_key (32 bytes) and encrypted values.
-	keyBytes, ok := plat.kv[kvCredKey]
-	if !ok || len(keyBytes) != 32 {
-		t.Fatalf("expected 32-byte key in %s, got ok=%v len=%d", kvCredKey, ok, len(keyBytes))
+	// KV must store account under secret:acct:<id> and must NOT create sys:cred_key.
+	if _, hasCredKey := plat.kv[kvCredKey]; hasCredKey {
+		t.Fatalf("expected %s not to be created", kvCredKey)
 	}
-	rawStored := plat.kv[accountKVKey(acct.ID)]
-	var storedAcct LinkedAccount
-	if err := json.Unmarshal(rawStored, &storedAcct); err != nil {
-		t.Fatal(err)
+	if _, hasLegacy := plat.kv[accountKVKey(acct.ID)]; hasLegacy {
+		t.Fatalf("expected legacy %s not to exist", accountKVKey(acct.ID))
 	}
-	for _, v := range []string{storedAcct.Password, storedAcct.AccessToken, storedAcct.RefreshToken} {
-		if !strings.HasPrefix(v, credEncPrefix) {
-			t.Fatalf("expected %q prefix, got %q", credEncPrefix, v)
-		}
+	rawStored, ok := plat.kv[secretAccountKVKey(acct.ID)]
+	if !ok || len(rawStored) == 0 {
+		t.Fatalf("expected account stored under %s", secretAccountKVKey(acct.ID))
 	}
 
-	// GetAccount and ListAccounts must decrypt transparently.
+	// GetAccount and ListAccounts must read transparently.
 	got, err := p.sync.GetAccount(ctx, acct.ID)
 	if err != nil {
 		t.Fatalf("GetAccount: %v", err)
 	}
 	if got.Password != "super-secret-pw" || got.AccessToken != "tok-123" || got.RefreshToken != "ref-456" {
-		t.Fatalf("GetAccount decrypted mismatch: %+v", got)
+		t.Fatalf("GetAccount mismatch: %+v", got)
 	}
 	list, err := p.sync.ListAccounts(ctx, 1)
 	if err != nil || len(list) != 1 || list[0].Password != "super-secret-pw" {
-		t.Fatalf("ListAccounts decrypted mismatch: err=%v list=%+v", err, list)
+		t.Fatalf("ListAccounts mismatch: err=%v list=%+v", err, list)
 	}
 
-	// Backward compatibility: plaintext account in KV.
+	// Backward compatibility 1: legacy enc:v1: encrypted account with sys:cred_key.
+	legacyKey := make([]byte, 32)
+	_, _ = rand.Read(legacyKey)
+	plat.kv[kvCredKey] = legacyKey
+	blk, _ := aes.NewCipher(legacyKey)
+	gcm, _ := cipher.NewGCM(blk)
+	nonce := make([]byte, gcm.NonceSize())
+	_, _ = rand.Read(nonce)
+	encPW := credEncPrefix + base64.StdEncoding.EncodeToString(gcm.Seal(append([]byte(nil), nonce...), nonce, []byte("legacy-enc-pw"), nil))
+	legacyEncRaw, _ := json.Marshal(LinkedAccount{
+		ID:        "legacy-enc",
+		MailboxID: 1,
+		Provider:  ProviderGenericIMAPSMTP,
+		Email:     "legacy-enc@example.com",
+		Enabled:   true,
+		Password:  encPW,
+	})
+	plat.kv[accountKVKey("legacy-enc")] = legacyEncRaw
+	gotLegacyEnc, err := p.sync.GetAccount(ctx, "legacy-enc")
+	if err != nil || gotLegacyEnc.Password != "legacy-enc-pw" {
+		t.Fatalf("legacy enc:v1: read failed: err=%v got=%+v", err, gotLegacyEnc)
+	}
+
+	// Backward compatibility 2: plaintext account in legacy KV key.
 	legacy := LinkedAccount{
 		ID:        "legacy1",
 		MailboxID: 1,
@@ -622,7 +643,7 @@ func TestGmailAndMSGraphStarAttachmentsAndSend(t *testing.T) {
 
 func TestOAuthCallbackPopulatesEmailAndInitialSync(t *testing.T) {
 	plat := newMockPlatform()
-	plat.configJSON = `{"plugin_id":"external-mail","config":{"google_enabled":true,"google_client_id":"cid-1","google_client_secret":"csec-1","google_redirect_uri":"https://box.urmail.cn/api/v1/oauth/external/callback"}}`
+	plat.configJSON = `{"plugin_id":"external-mail","config":{"google_enabled":true,"google_client_id":"cid-1","google_client_secret":"csec-1","google_redirect_uri":"https://box.urmail.cn/api/v1/oauth/plugin/external-mail/callback"}}`
 	plat.httpHandler = func(req plugingo.OutboundHTTPRequest) (plugingo.OutboundHTTPResponse, error) {
 		jsonResp := func(v any) plugingo.OutboundHTTPResponse {
 			b, _ := json.Marshal(v)
@@ -887,9 +908,9 @@ func TestStoreAndSyncNormalizesLegacyCachedEntries(t *testing.T) {
 			Snippet:          "Hello &amp; World",
 		},
 	})
-	_ = plat.KVPut(ctx, indexKVKey("acc1", "INBOX"), legacyMsgs, 0)
+	_ = plat.KVPut(ctx, indexKVKey(42, "acc1", "INBOX"), legacyMsgs, 0)
 
-	loaded := store.loadIndexedMessages(ctx, "acc1", "INBOX")
+	loaded := store.loadIndexedMessages(ctx, 42, "acc1", "INBOX")
 	if len(loaded) != 1 || loaded[0].Subject != "测试主题" || loaded[0].From[0].Name != "支付宝" || loaded[0].Snippet != "Hello & World" {
 		t.Fatalf("expected normalized cached messages, got %+v", loaded)
 	}
@@ -898,8 +919,8 @@ func TestStoreAndSyncNormalizesLegacyCachedEntries(t *testing.T) {
 	legacyFolders, _ := json.Marshal([]Folder{
 		{ID: "&UXZO1mWHTvZZOQ-", Name: "&UXZO1mWHTvZZOQ-", Flags: []string{`\Sent`}},
 	})
-	_ = plat.KVPut(ctx, foldersListKVKey("acc1"), legacyFolders, 180)
-	folders, ok := store.GetCachedFolders(ctx, "acc1")
+	_ = plat.KVPut(ctx, foldersListKVKey(42, "acc1"), legacyFolders, 180)
+	folders, ok := store.GetCachedFolders(ctx, 42, "acc1")
 	if !ok || len(folders) != 1 || folders[0].Name != "其他文件夹" || folders[0].SpecialUse != `\Sent` {
 		t.Fatalf("expected normalized cached folders, got %+v (ok=%v)", folders, ok)
 	}
@@ -1028,12 +1049,12 @@ func TestListAccountsPerMailboxIndexAndDeleteCleanup(t *testing.T) {
 	}
 
 	// Seed associated cache/index/cursor/body/raw/flist keys for target-1.
-	_ = plat.KVPut(ctx, indexKVKey("target-1", "INBOX"), []byte(`[]`), 0)
-	_ = plat.KVPut(ctx, cursorKVKey("target-1", "INBOX"), []byte(`123`), 0)
-	_ = plat.KVPut(ctx, bodyKVKey("target-1", "msg1"), []byte(`body`), 0)
-	_ = plat.KVPut(ctx, rawBodyKVKey("target-1", "msg1"), []byte(`raw`), 0)
-	_ = plat.KVPut(ctx, folderCacheKVKey("target-1", "INBOX"), []byte(`{}`), 0)
-	_ = plat.KVPut(ctx, foldersListKVKey("target-1"), []byte(`[]`), 0)
+	_ = plat.KVPut(ctx, indexKVKey(42, "target-1", "INBOX"), []byte(`[]`), 0)
+	_ = plat.KVPut(ctx, cursorKVKey(42, "target-1", "INBOX"), []byte(`123`), 0)
+	_ = plat.KVPut(ctx, bodyKVKey(42, "target-1", "msg1"), []byte(`body`), 0)
+	_ = plat.KVPut(ctx, rawBodyKVKey(42, "target-1", "msg1"), []byte(`raw`), 0)
+	_ = plat.KVPut(ctx, folderCacheKVKey(42, "target-1", "INBOX"), []byte(`{}`), 0)
+	_ = plat.KVPut(ctx, foldersListKVKey(42, "target-1"), []byte(`[]`), 0)
 
 	if err := p.sync.DeleteAccount(ctx, 42, "target-1"); err != nil {
 		t.Fatalf("DeleteAccount failed: %v", err)
@@ -1041,12 +1062,12 @@ func TestListAccountsPerMailboxIndexAndDeleteCleanup(t *testing.T) {
 
 	for _, prefix := range []string{
 		accountKVKey("target-1"),
-		kvIndexPrefix + "target-1:",
-		kvCursorPrefix + "target-1:",
-		kvBodyPrefix + "target-1:",
-		kvRawBodyPrefix + "target-1:",
-		kvFolderCachePrefix + "target-1:",
-		foldersListKVKey("target-1"),
+		kvIndexPrefix + "42:target-1:",
+		kvCursorPrefix + "42:target-1:",
+		kvBodyPrefix + "42:target-1:",
+		kvRawBodyPrefix + "42:target-1:",
+		kvFolderCachePrefix + "42:target-1:",
+		foldersListKVKey(42, "target-1"),
 	} {
 		keys, _ := plat.KVList(ctx, prefix, 10)
 		if len(keys) != 0 {
@@ -1060,5 +1081,78 @@ func TestListAccountsPerMailboxIndexAndDeleteCleanup(t *testing.T) {
 	}
 	if len(acctsAfter) != 0 {
 		t.Fatalf("expected 0 accounts after delete, got %+v", acctsAfter)
+	}
+}
+
+func TestPostAccountsResetsIDAndInternalState(t *testing.T) {
+	plat := newMockPlatform()
+	p, err := NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+	ctx := context.Background()
+
+	// Seed a victim account in mailbox 99.
+	victim := &LinkedAccount{
+		ID:        "victim-acct",
+		MailboxID: 99,
+		Provider:  ProviderGenericIMAPSMTP,
+		Email:     "victim@example.com",
+		Enabled:   true,
+	}
+	if err := p.sync.SaveAccount(ctx, victim); err != nil {
+		t.Fatalf("SaveAccount victim: %v", err)
+	}
+
+	// Attacker on mailbox 7 tries to overwrite victim-acct and spoof internal sync fields.
+	payload, _ := json.Marshal(LinkedAccount{
+		ID:                  "victim-acct",
+		MailboxID:           99,
+		Provider:            ProviderGenericIMAPSMTP,
+		Email:               "attacker@example.com",
+		ConsecutiveFailures: 5,
+		LastSyncUnix:        123456,
+		NextRetryUnix:       999999,
+		LastError:           "spoofed",
+	})
+	resp := p.HandleHTTP(ctx, plugingo.HTTPRequest{
+		Method:  http.MethodPost,
+		Path:    "/accounts",
+		Headers: map[string]string{"X-Urmail-Mailbox-ID": "7"},
+		BodyB64: base64.StdEncoding.EncodeToString(payload),
+	})
+	if resp.Status != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d (%s)", resp.Status, resp.BodyB64)
+	}
+	rawBody, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
+	var out struct {
+		Account RedactedLinkedAccount `json:"account"`
+	}
+	if err := json.Unmarshal(rawBody, &out); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if out.Account.ID == "" || out.Account.ID == "victim-acct" {
+		t.Fatalf("expected freshly generated account ID, got %q", out.Account.ID)
+	}
+	if out.Account.MailboxID != 7 {
+		t.Fatalf("expected MailboxID=7, got %d", out.Account.MailboxID)
+	}
+	if out.Account.ConsecutiveFailures != 0 || out.Account.LastSyncUnix != 0 || out.Account.NextRetryUnix != 0 || out.Account.LastError != "" {
+		t.Fatalf("expected internal state fields reset, got %+v", out.Account)
+	}
+
+	// Victim account must remain untouched.
+	gotVictim, err := p.sync.GetAccount(ctx, "victim-acct")
+	if err != nil || gotVictim.MailboxID != 99 || gotVictim.Email != "victim@example.com" {
+		t.Fatalf("victim account was modified: err=%v acct=%+v", err, gotVictim)
+	}
+}
+
+func TestValidateOAuthRedirectURIPath(t *testing.T) {
+	if err := validateOAuthRedirectURI("https://box.urmail.cn/api/v1/oauth/plugin/external-mail/callback"); err != nil {
+		t.Fatalf("expected valid callback path, got %v", err)
+	}
+	if err := validateOAuthRedirectURI("https://box.urmail.cn/api/v1/oauth/external/callback"); err == nil {
+		t.Fatalf("expected legacy callback path to be rejected")
 	}
 }

@@ -197,7 +197,12 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		if err := decodeReqJSON(req.BodyB64, &acct); err != nil {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
 		}
+		acct.ID = ""
 		acct.MailboxID = mailboxID
+		acct.ConsecutiveFailures = 0
+		acct.LastSyncUnix = 0
+		acct.NextRetryUnix = 0
+		acct.LastError = ""
 		if acct.Provider == "" {
 			acct.Provider = ProviderGenericIMAPSMTP
 		}
@@ -304,7 +309,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	case method == http.MethodGet && sub == "folders":
 		refresh := query.Get("refresh") == "1"
 		if !refresh {
-			if cached, ok := p.sync.GetCachedFolders(ctx, acct.ID); ok {
+			if cached, ok := p.sync.GetCachedFolders(ctx, acct.MailboxID, acct.ID); ok {
 				return jsonMarshalResponse(http.StatusOK, map[string]any{"folders": cached, "cached": true})
 			}
 		}
@@ -312,7 +317,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		if err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
 		}
-		p.sync.PutCachedFolders(ctx, acct.ID, folders)
+		p.sync.PutCachedFolders(ctx, acct.MailboxID, acct.ID, folders)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"folders": folders})
 
 	case method == http.MethodGet && sub == "messages" && len(parts) == 2:
@@ -330,7 +335,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 			if idxFolder == "" {
 				idxFolder = "INBOX"
 			}
-			if indexed := p.sync.loadIndexedMessages(ctx, acct.ID, idxFolder); len(indexed) > 0 {
+			if indexed := p.sync.loadIndexedMessages(ctx, acct.MailboxID, acct.ID, idxFolder); len(indexed) > 0 {
 				total := len(indexed)
 				start := offset
 				if start < 0 {
@@ -345,7 +350,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 				}
 				pageMsgs := indexed[start:end]
 				reportedTotal := total
-				if cachedFolders, ok := p.sync.GetCachedFolders(ctx, acct.ID); ok {
+				if cachedFolders, ok := p.sync.GetCachedFolders(ctx, acct.MailboxID, acct.ID); ok {
 					for _, cf := range cachedFolders {
 						if cf.ID == idxFolder || (strings.EqualFold(idxFolder, "INBOX") && strings.EqualFold(cf.ID, "INBOX")) {
 							if cf.TotalCount > reportedTotal {
@@ -374,7 +379,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 					"cached":      true,
 				})
 			}
-			if cachedMsgs, nextCur, total, ok := p.sync.GetCachedFolderPage(ctx, acct.ID, idxFolder); ok {
+			if cachedMsgs, nextCur, total, ok := p.sync.GetCachedFolderPage(ctx, acct.MailboxID, acct.ID, idxFolder); ok {
 				return jsonMarshalResponse(http.StatusOK, map[string]any{
 					"messages":    cachedMsgs,
 					"next_cursor": nextCur,
@@ -392,7 +397,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 			if cacheFolder == "" {
 				cacheFolder = "INBOX"
 			}
-			p.sync.PutCachedFolderPage(ctx, acct.ID, cacheFolder, msgs, nextCursor, total)
+			p.sync.PutCachedFolderPage(ctx, acct.MailboxID, acct.ID, cacheFolder, msgs, nextCursor, total)
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{
 			"messages":    msgs,
@@ -402,14 +407,14 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 
 	case method == http.MethodGet && sub == "messages" && len(parts) == 3:
 		msgID, _ := url.PathUnescape(parts[2])
-		if cached, ok := p.sync.GetCachedBody(ctx, acct.ID, msgID); ok {
+		if cached, ok := p.sync.GetCachedBody(ctx, acct.MailboxID, acct.ID, msgID); ok {
 			return jsonMarshalResponse(http.StatusOK, map[string]any{"message": cached, "cached": true})
 		}
 		detail, err := p.getAccountMessage(ctx, cfg, acct, msgID)
 		if err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
 		}
-		p.sync.PutCachedBody(ctx, cfg, acct.ID, msgID, detail)
+		p.sync.PutCachedBody(ctx, cfg, acct.MailboxID, acct.ID, msgID, detail)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"message": detail, "cached": false})
 
 	case method == http.MethodGet && sub == "messages" && len(parts) == 5 && parts[3] == "attachments":
@@ -439,7 +444,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		if err := p.markAccountRead(ctx, acct, body.IDs, body.Read); err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
 		}
-		p.sync.UpdateLocalReadState(ctx, acct.ID, body.IDs, body.Read)
+		p.sync.UpdateLocalReadState(ctx, acct.MailboxID, acct.ID, body.IDs, body.Read)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
 
 	case method == http.MethodPost && sub == "messages" && len(parts) == 3 && parts[2] == "star":
@@ -453,7 +458,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		if err := p.markAccountStarred(ctx, acct, body.IDs, body.Starred); err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
 		}
-		p.sync.UpdateLocalStarredState(ctx, acct.ID, body.IDs, body.Starred)
+		p.sync.UpdateLocalStarredState(ctx, acct.MailboxID, acct.ID, body.IDs, body.Starred)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
 
 	case method == http.MethodPost && sub == "messages" && len(parts) == 3 && parts[2] == "delete":
@@ -466,7 +471,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		if err := p.deleteAccountMessages(ctx, acct, body.IDs); err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
 		}
-		p.sync.DeleteLocalIndexedMessages(ctx, acct.ID, body.IDs)
+		p.sync.DeleteLocalIndexedMessages(ctx, acct.MailboxID, acct.ID, body.IDs)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
 
 	case method == http.MethodPost && sub == "send":
@@ -501,7 +506,7 @@ func (p *WASMPlugin) listAccountFolders(ctx context.Context, acct *LinkedAccount
 	}
 	for i := range folders {
 		if (folders[i].SpecialUse == `\Inbox` || strings.EqualFold(folders[i].ID, "INBOX")) && folders[i].UnreadCount == 0 {
-			cached := p.sync.loadIndexedMessages(ctx, acct.ID, "INBOX")
+			cached := p.sync.loadIndexedMessages(ctx, acct.MailboxID, acct.ID, "INBOX")
 			unread := 0
 			for _, m := range cached {
 				if !m.Read {
@@ -541,7 +546,7 @@ func (p *WASMPlugin) getAccountMessage(ctx context.Context, cfg PluginConfig, ac
 		if err != nil {
 			return nil, err
 		}
-		p.sync.PutCachedRawBody(ctx, cfg, acct.ID, msgID, raw)
+		p.sync.PutCachedRawBody(ctx, cfg, acct.MailboxID, acct.ID, msgID, raw)
 		detail := parseRawRFC2822Detail(raw, summary)
 		return &detail, nil
 	}
@@ -554,14 +559,14 @@ func (p *WASMPlugin) getAccountAttachment(ctx context.Context, cfg PluginConfig,
 	case ProviderMSGraph:
 		return NewMSGraphClient(p.platform, "", acct.AccessToken).GetAttachment(ctx, msgID, partID)
 	default:
-		raw, ok := p.sync.GetCachedRawBody(ctx, acct.ID, msgID)
+		raw, ok := p.sync.GetCachedRawBody(ctx, acct.MailboxID, acct.ID, msgID)
 		if !ok {
 			var err error
 			raw, _, err = NewIMAPSMTPClient(p.platform, *acct).FetchRawMessage(ctx, msgID)
 			if err != nil {
 				return nil, err
 			}
-			p.sync.PutCachedRawBody(ctx, cfg, acct.ID, msgID, raw)
+			p.sync.PutCachedRawBody(ctx, cfg, acct.MailboxID, acct.ID, msgID, raw)
 		}
 		return extractAttachmentFromRFC2822(raw, partID)
 	}

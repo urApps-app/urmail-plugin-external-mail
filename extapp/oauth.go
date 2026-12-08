@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	ExternalOAuthCallbackPath = "/api/v1/oauth/external/callback"
+	ExternalOAuthCallbackPath = "/api/v1/oauth/plugin/external-mail/callback"
 
 	defaultGoogleAuthURL  = "https://accounts.google.com/o/oauth2/v2/auth"
 	defaultGoogleTokenURL = "https://oauth2.googleapis.com/token" //nolint:gosec // public OAuth2 endpoint
