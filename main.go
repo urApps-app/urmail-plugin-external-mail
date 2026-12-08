@@ -1,6 +1,6 @@
 //go:build wasip1
 
-// Package main is the WASM (wasip1) entrypoint for the urMail.cn External Mail Sync plugin.
+// Package main is the WASM (wasip1) entrypoint for the urMail External Mail Sync plugin.
 package main
 
 import (

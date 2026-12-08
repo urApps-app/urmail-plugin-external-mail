@@ -1,6 +1,6 @@
-# urMail.cn External Mail Sync Plugin (`external-mail`)
+# urMail External Mail Sync Plugin (`external-mail`)
 
-Official urMail.cn WASM plugin (`.urplug`) for connecting and synchronizing external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.
+Official urMail WASM plugin (`.urplug`) for connecting and synchronizing external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.
 
 ## Requirements
 

@@ -1,4 +1,4 @@
-// Package extapp implements the urMail.cn external-mail WASM plugin logic:
+// Package extapp implements the urMail external-mail WASM plugin logic:
 // Gmail API, Microsoft Graph API, generic IMAP/SMTP via host functions,
 // BYO OAuth 2.0, periodic incremental sync, body cache, and unified inbox.
 package extapp

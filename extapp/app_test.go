@@ -643,7 +643,7 @@ func TestGmailAndMSGraphStarAttachmentsAndSend(t *testing.T) {
 
 func TestOAuthCallbackPopulatesEmailAndInitialSync(t *testing.T) {
 	plat := newMockPlatform()
-	plat.configJSON = `{"plugin_id":"external-mail","config":{"google_enabled":true,"google_client_id":"cid-1","google_client_secret":"csec-1","google_redirect_uri":"https://box.urmail.cn/api/v1/oauth/plugin/external-mail/callback"}}`
+	plat.configJSON = `{"plugin_id":"external-mail","config":{"google_enabled":true,"google_client_id":"cid-1","google_client_secret":"csec-1","google_redirect_uri":"https://mail.example.com/api/v1/oauth/plugin/external-mail/callback"}}`
 	plat.httpHandler = func(req plugingo.OutboundHTTPRequest) (plugingo.OutboundHTTPResponse, error) {
 		jsonResp := func(v any) plugingo.OutboundHTTPResponse {
 			b, _ := json.Marshal(v)
@@ -1149,10 +1149,10 @@ func TestPostAccountsResetsIDAndInternalState(t *testing.T) {
 }
 
 func TestValidateOAuthRedirectURIPath(t *testing.T) {
-	if err := validateOAuthRedirectURI("https://box.urmail.cn/api/v1/oauth/plugin/external-mail/callback"); err != nil {
+	if err := validateOAuthRedirectURI("https://mail.example.com/api/v1/oauth/plugin/external-mail/callback"); err != nil {
 		t.Fatalf("expected valid callback path, got %v", err)
 	}
-	if err := validateOAuthRedirectURI("https://box.urmail.cn/api/v1/oauth/external/callback"); err == nil {
+	if err := validateOAuthRedirectURI("https://mail.example.com/api/v1/oauth/external/callback"); err == nil {
 		t.Fatalf("expected legacy callback path to be rejected")
 	}
 }
