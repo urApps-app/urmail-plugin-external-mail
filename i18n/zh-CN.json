@@ -14,7 +14,7 @@
   "plugin.external-mail.config.google_client_secret.title": "Google OAuth Client Secret",
   "plugin.external-mail.config.google_client_secret.description": "Google Cloud 控制台中的应用 Client Secret。",
   "plugin.external-mail.config.google_redirect_uri.title": "Google OAuth 回调地址",
-  "plugin.external-mail.config.google_redirect_uri.description": "以 /api/v1/oauth/external/callback 结尾的 HTTPS 回调 URL。",
+  "plugin.external-mail.config.google_redirect_uri.description": "以 /api/v1/oauth/plugin/external-mail/callback 结尾的 HTTPS 回调 URL。",
   "plugin.external-mail.config.msgraph_enabled.title": "启用 Microsoft BYO OAuth",
   "plugin.external-mail.config.msgraph_enabled.description": "允许邮箱用户通过 OAuth 2.0 授权绑定 Outlook / Microsoft 365 账号。",
   "plugin.external-mail.config.msgraph_client_id.title": "Microsoft OAuth Client ID",
@@ -22,7 +22,7 @@
   "plugin.external-mail.config.msgraph_client_secret.title": "Microsoft OAuth Client Secret",
   "plugin.external-mail.config.msgraph_client_secret.description": "Microsoft Entra ID 中的客户端密钥。",
   "plugin.external-mail.config.msgraph_redirect_uri.title": "Microsoft OAuth 回调地址",
-  "plugin.external-mail.config.msgraph_redirect_uri.description": "以 /api/v1/oauth/external/callback 结尾的 HTTPS 回调 URL。",
+  "plugin.external-mail.config.msgraph_redirect_uri.description": "以 /api/v1/oauth/plugin/external-mail/callback 结尾的 HTTPS 回调 URL。",
   "plugin.external-mail.config.allow_private_endpoints.title": "允许内网地址",
   "plugin.external-mail.config.allow_private_endpoints.description": "允许连接显式加入白名单的内网 IMAP/SMTP 服务器。",
   "plugin.external-mail.config.allow_user_binding.title": "允许用户绑定外部邮箱",
@@ -44,5 +44,12 @@
   "plugin.external_mail.error.max_accounts_reached": "已达到单邮箱可绑定的外部账号数量上限",
   "plugin.external_mail.error.reauth_required": "外部邮箱授权已失效，请重新授权",
   "plugin.external_mail.error.attachment_not_found": "未找到指定附件",
-  "plugin.external_mail.error.attachment_too_large": "附件大小超过 25 MiB 限制"
+  "plugin.external_mail.error.attachment_too_large": "附件大小超过 25 MiB 限制",
+  "plugin.external_mail.slot.app": "外部邮箱",
+  "plugin.external_mail.slot.app_title": "外部邮箱账号",
+  "plugin.external_mail.slot.settings_nav": "外部邮箱",
+  "plugin.external_mail.slot.settings_nav_title": "外部邮箱账号",
+  "plugin.external_mail.sync_complete": "外部邮箱同步已完成",
+  "plugin.external_mail.account_removed": "已移除外部邮箱账号",
+  "plugin.external_mail.account_added": "已添加外部邮箱账号"
 }

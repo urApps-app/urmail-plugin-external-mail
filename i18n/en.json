@@ -14,7 +14,7 @@
   "plugin.external-mail.config.google_client_secret.title": "Google OAuth Client Secret",
   "plugin.external-mail.config.google_client_secret.description": "Client Secret from Google Cloud Console.",
   "plugin.external-mail.config.google_redirect_uri.title": "Google OAuth Redirect URI",
-  "plugin.external-mail.config.google_redirect_uri.description": "HTTPS callback URL ending with /api/v1/oauth/external/callback.",
+  "plugin.external-mail.config.google_redirect_uri.description": "HTTPS callback URL ending with /api/v1/oauth/plugin/external-mail/callback.",
   "plugin.external-mail.config.msgraph_enabled.title": "Enable Microsoft BYO OAuth",
   "plugin.external-mail.config.msgraph_enabled.description": "Allow mailbox users to link Outlook / Microsoft 365 accounts via OAuth 2.0.",
   "plugin.external-mail.config.msgraph_client_id.title": "Microsoft OAuth Client ID",
@@ -22,7 +22,7 @@
   "plugin.external-mail.config.msgraph_client_secret.title": "Microsoft OAuth Client Secret",
   "plugin.external-mail.config.msgraph_client_secret.description": "Client secret from Microsoft Entra ID.",
   "plugin.external-mail.config.msgraph_redirect_uri.title": "Microsoft OAuth Redirect URI",
-  "plugin.external-mail.config.msgraph_redirect_uri.description": "HTTPS callback URL ending with /api/v1/oauth/external/callback.",
+  "plugin.external-mail.config.msgraph_redirect_uri.description": "HTTPS callback URL ending with /api/v1/oauth/plugin/external-mail/callback.",
   "plugin.external-mail.config.allow_private_endpoints.title": "Allow Private Endpoints",
   "plugin.external-mail.config.allow_private_endpoints.description": "Permit connections to explicitly allowlisted private network endpoints.",
   "plugin.external-mail.config.allow_user_binding.title": "Allow User Account Binding",
@@ -44,5 +44,12 @@
   "plugin.external_mail.error.max_accounts_reached": "Maximum number of linked external accounts reached",
   "plugin.external_mail.error.reauth_required": "External account requires re-authentication",
   "plugin.external_mail.error.attachment_not_found": "Attachment not found",
-  "plugin.external_mail.error.attachment_too_large": "Attachment exceeds 25 MiB limit"
+  "plugin.external_mail.error.attachment_too_large": "Attachment exceeds 25 MiB limit",
+  "plugin.external_mail.slot.app": "External Mail",
+  "plugin.external_mail.slot.app_title": "External Mail Accounts",
+  "plugin.external_mail.slot.settings_nav": "External Mail",
+  "plugin.external_mail.slot.settings_nav_title": "External Mail Accounts",
+  "plugin.external_mail.sync_complete": "External account sync completed",
+  "plugin.external_mail.account_removed": "External account removed",
+  "plugin.external_mail.account_added": "External account added"
 }
