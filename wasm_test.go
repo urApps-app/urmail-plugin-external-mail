@@ -53,8 +53,8 @@ func TestManifestValid(t *testing.T) {
 	if manifest.ID != "external-mail" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "external-mail")
 	}
-	if manifest.Version != "2.0.0" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.0.0")
+	if manifest.Version != "2.1.0" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.1.0")
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")

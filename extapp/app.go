@@ -777,6 +777,31 @@ func parseWidgetConfig(raw string) widgetConfig {
 	return wc
 }
 
+func widgetAccountStatusAndMeta(acct LinkedAccount, nowUnix int64) (status string, metaKey string, metaParams map[string]any) {
+	switch acct.AuthStatus {
+	case AuthStatusReauthRequired:
+		return "warn", "plugin.external_mail.widget.item.reauth_required", nil
+	case AuthStatusError:
+		return "error", "plugin.external_mail.widget.item.sync_error", nil
+	default:
+		status = "ok"
+	}
+	if acct.LastSyncUnix <= 0 {
+		return status, "plugin.external_mail.widget.item.pending_sync", nil
+	}
+	diff := nowUnix - acct.LastSyncUnix
+	if diff < 60 {
+		return status, "plugin.external_mail.widget.item.synced_just_now", nil
+	}
+	if diff < 3600 {
+		return status, "plugin.external_mail.widget.item.synced_minutes_ago", map[string]any{"minutes": diff / 60}
+	}
+	if diff < 86400 {
+		return status, "plugin.external_mail.widget.item.synced_hours_ago", map[string]any{"hours": diff / 3600}
+	}
+	return status, "plugin.external_mail.widget.item.synced_days_ago", map[string]any{"days": diff / 86400}
+}
+
 func (p *WASMPlugin) handleWidget(ctx context.Context, mailboxID int64, cfg PluginConfig, query url.Values) plugingo.HTTPResponse {
 	accts, err := p.sync.ListAccounts(ctx, mailboxID)
 	if err != nil {
@@ -794,46 +819,98 @@ func (p *WASMPlugin) handleWidget(ctx context.Context, mailboxID int64, cfg Plug
 	}
 
 	visible := len(accts) > 0 || cfg.IsUserBindingAllowed()
+	if len(accts) == 0 {
+		payload := map[string]any{
+			"visible":       visible,
+			"title_key":     "plugin.external_mail.widget.title",
+			"badge_key":     "plugin.external_mail.widget.badge.idle",
+			"badge_variant": "secondary",
+			"empty": map[string]any{
+				"title_key":        "plugin.external_mail.widget.empty.title",
+				"description_key":  "plugin.external_mail.widget.empty.description",
+				"action_label_key": "plugin.external_mail.widget.action.connect",
+				"action_route":     "/workspace/apps/external-mail",
+			},
+		}
+		return jsonMarshalResponse(http.StatusOK, payload)
+	}
+
 	shown := accts
 	if len(shown) > maxAccounts {
 		shown = shown[:maxAccounts]
 	}
 
 	errCount := 0
-	for _, a := range shown {
+	for _, a := range accts {
 		if a.AuthStatus != "" && a.AuthStatus != AuthStatusOK {
 			errCount++
 		}
 	}
 
-	subtitle := "No accounts connected"
-	badge := "Idle"
-	if len(accts) > 0 {
-		if errCount > 0 {
-			subtitle = fmt.Sprintf("%d connected · %d need attention", len(accts), errCount)
-			badge = "Attention"
-		} else if len(accts) > len(shown) {
-			subtitle = fmt.Sprintf("%d of %d shown · Synced", len(shown), len(accts))
-			badge = "Connected"
-		} else {
-			subtitle = fmt.Sprintf("%d connected · Synced", len(accts))
-			badge = "Connected"
+	badgeKey := "plugin.external_mail.widget.badge.connected"
+	badgeVariant := "success"
+	subtitleKey := "plugin.external_mail.widget.subtitle.synced"
+	subtitleParams := map[string]any{"count": len(accts)}
+	if errCount > 0 {
+		badgeKey = "plugin.external_mail.widget.badge.attention"
+		badgeVariant = "destructive"
+		subtitleKey = "plugin.external_mail.widget.subtitle.attention"
+		subtitleParams = map[string]any{"count": len(accts), "errors": errCount}
+	} else if len(accts) > len(shown) {
+		subtitleKey = "plugin.external_mail.widget.subtitle.partial"
+		subtitleParams = map[string]any{"shown": len(shown), "total": len(accts)}
+	}
+
+	nowUnix := p.platform.NowUnix()
+	items := make([]map[string]any, 0, len(shown))
+	for _, a := range shown {
+		label := strings.TrimSpace(a.Email)
+		if label == "" {
+			label = strings.TrimSpace(a.DisplayName)
 		}
+		if label == "" {
+			label = a.ID
+		}
+		status, metaKey, metaParams := widgetAccountStatusAndMeta(a, nowUnix)
+		item := map[string]any{
+			"id":       a.ID,
+			"label":    label,
+			"status":   status,
+			"meta_key": metaKey,
+			"route":    "/workspace/apps/external-mail",
+		}
+		if len(metaParams) > 0 {
+			item["meta_params"] = metaParams
+		}
+		items = append(items, item)
 	}
 
 	payload := map[string]any{
-		"visible":  visible,
-		"value":    fmt.Sprintf("%d", len(accts)),
-		"subtitle": subtitle,
-		"badge":    badge,
+		"visible":         visible,
+		"title_key":       "plugin.external_mail.widget.title",
+		"badge_key":       badgeKey,
+		"badge_variant":   badgeVariant,
+		"value":           fmt.Sprintf("%d", len(accts)),
+		"subtitle_key":    subtitleKey,
+		"subtitle_params": subtitleParams,
+		"items":           items,
 	}
 	if showSyncButton {
-		if len(accts) > 0 {
-			payload["action_route"] = "/workspace/apps/external-mail"
-			payload["action_label"] = "Open External Mail"
-		} else {
-			payload["action_route"] = "/workspace/settings?tab=plugin:external-mail"
-			payload["action_label"] = "Connect Account"
+		payload["action_route"] = "/workspace/apps/external-mail"
+		payload["action_label_key"] = "plugin.external_mail.widget.action.open"
+		payload["actions"] = []map[string]any{
+			{
+				"id":        "open_app",
+				"label_key": "plugin.external_mail.widget.action.open",
+				"route":     "/workspace/apps/external-mail",
+				"variant":   "outline",
+			},
+			{
+				"id":        "manage_accounts",
+				"label_key": "plugin.external_mail.widget.action.manage",
+				"route":     "/workspace/settings?tab=plugin:external-mail",
+				"variant":   "ghost",
+			},
 		}
 	}
 	return jsonMarshalResponse(http.StatusOK, payload)
