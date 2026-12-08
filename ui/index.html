@@ -3,97 +3,29 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>External Mail Accounts</title>
+  <title data-i18n="plugin.external_mail.slot.app_title">External Mail Accounts</title>
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #ffffff;
-      --surface: #f8fafc;
-      --ink: #0f172a;
-      --muted: #475569;
-      --border: #cbd5e1;
-      --cta: #2563eb;
-      --cta-fg: #ffffff;
-      --danger: #b91c1c;
     }
-    @media (prefers-color-scheme: dark) {
-      :root:not([data-theme="light"]):not(.light) {
-        --bg: #0f172a;
-        --surface: #1e293b;
-        --ink: #f8fafc;
-        --muted: #cbd5e1;
-        --border: #475569;
-        --cta: #2563eb;
-        --cta-fg: #ffffff;
-        --danger: #f87171;
-      }
-    }
-    :root[data-theme="dark"],
-    :root.dark {
-      --bg: #0f172a;
-      --surface: #1e293b;
-      --ink: #f8fafc;
-      --muted: #cbd5e1;
-      --border: #475569;
-      --cta: #2563eb;
-      --cta-fg: #ffffff;
-      --danger: #f87171;
-    }
-    * { box-sizing: border-box; }
     body {
-      margin: 0;
       padding: 16px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 14px;
-      line-height: 1.5;
-      background: var(--bg);
-      color: var(--ink);
     }
     .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px;
       margin-bottom: 12px;
+      border-radius: var(--vellum-radius-md, var(--radius, 0.5rem));
     }
-    h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; color: var(--ink); }
-    label { display: block; font-size: 12px; font-weight: 500; color: var(--ink); margin-bottom: 4px; }
-    input, select {
-      width: 100%;
-      padding: 8px 10px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg);
-      color: var(--ink);
-      font-size: 13px;
-      margin-bottom: 10px;
-    }
-    input::placeholder { color: var(--muted); opacity: 1; }
+    h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+    input, select { margin-bottom: 10px; }
     .grid { display: grid; grid-template-columns: 1fr 120px; gap: 8px; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    button {
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 7px 12px;
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-      background: var(--bg);
-      color: var(--ink);
-    }
-    button.primary {
-      background: var(--cta);
-      color: var(--cta-fg);
-      border-color: var(--cta);
-    }
-    button.danger { color: var(--danger); }
     .acct-item {
       display: flex;
       justify-content: space-between;
       align-items: center;
       padding: 10px;
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--vellum-radius-sm, var(--radius, 0.375rem));
       background: var(--bg);
       color: var(--ink);
       margin-bottom: 8px;
@@ -105,43 +37,43 @@
 </head>
 <body>
   <div class="card">
-    <h2>Connected External Accounts</h2>
+    <h2 data-i18n="plugin.external_mail.ui.connected_accounts">Connected External Accounts</h2>
     <div id="oauth-row" class="row" style="margin-bottom:10px;"></div>
     <div id="accounts-list"></div>
     <div id="list-status" class="status"></div>
   </div>
 
   <div class="card">
-    <h2>Add IMAP / SMTP Account</h2>
-    <label for="imap-email">Email Address</label>
-    <input id="imap-email" type="email" placeholder="user@example.com" />
+    <h2 data-i18n="plugin.external_mail.ui.add_imap_account">Add IMAP / SMTP Account</h2>
+    <label for="imap-email" data-i18n="plugin.external_mail.ui.email_address">Email Address</label>
+    <input id="imap-email" type="email" placeholder="user@example.com" data-i18n-placeholder="plugin.external_mail.ui.email_placeholder" />
     <div class="grid">
       <div>
-        <label for="imap-host">IMAP Host</label>
+        <label for="imap-host" data-i18n="plugin.external_mail.ui.imap_host">IMAP Host</label>
         <input id="imap-host" type="text" placeholder="imap.example.com" />
       </div>
       <div>
-        <label for="imap-port">IMAP Port</label>
+        <label for="imap-port" data-i18n="plugin.external_mail.ui.imap_port">IMAP Port</label>
         <input id="imap-port" type="number" value="993" />
       </div>
     </div>
     <div class="grid">
       <div>
-        <label for="smtp-host">SMTP Host</label>
+        <label for="smtp-host" data-i18n="plugin.external_mail.ui.smtp_host">SMTP Host</label>
         <input id="smtp-host" type="text" placeholder="smtp.example.com" />
       </div>
       <div>
-        <label for="smtp-port">SMTP Port</label>
+        <label for="smtp-port" data-i18n="plugin.external_mail.ui.smtp_port">SMTP Port</label>
         <input id="smtp-port" type="number" value="465" />
       </div>
     </div>
-    <label for="imap-user">Username</label>
-    <input id="imap-user" type="text" placeholder="user@example.com" />
-    <label for="imap-pass">Password / App Password</label>
+    <label for="imap-user" data-i18n="plugin.external_mail.ui.username">Username</label>
+    <input id="imap-user" type="text" placeholder="user@example.com" data-i18n-placeholder="plugin.external_mail.ui.email_placeholder" />
+    <label for="imap-pass" data-i18n="plugin.external_mail.ui.password">Password / App Password</label>
     <input id="imap-pass" type="password" />
     <div class="row">
-      <button id="btn-test" type="button">Test Connection</button>
-      <button id="btn-add" class="primary" type="button">Add Account</button>
+      <button id="btn-test" type="button" data-i18n="plugin.external_mail.ui.test_connection">Test Connection</button>
+      <button id="btn-add" class="primary" type="button" data-i18n="plugin.external_mail.ui.add_account">Add Account</button>
     </div>
     <div id="form-status" class="status"></div>
   </div>
@@ -151,6 +83,10 @@
     (function () {
       const sdk = window.UrmailPluginUISDK;
       const bridge = sdk.createPluginUIBridge();
+
+      function t(key, fallback) {
+        return bridge.t(key, fallback);
+      }
 
       function notifyResize() {
         bridge.resize(document.documentElement.scrollHeight).catch(() => {});
@@ -183,11 +119,11 @@
       }
 
       async function startOAuth(provider) {
-        setStatus("list-status", "Starting OAuth flow...", false);
+        setStatus("list-status", t("plugin.external_mail.ui.starting_oauth", "Starting OAuth flow..."), false);
         try {
           const res = await rpc("POST", "/oauth/start", { provider: provider });
           if (!res || !res.auth_url) {
-            setStatus("list-status", "OAuth authorization URL unavailable.", true);
+            setStatus("list-status", t("plugin.external_mail.ui.oauth_url_unavailable", "OAuth authorization URL unavailable."), true);
             return;
           }
           await bridge.emitAction("open_url", { url: res.auth_url });
@@ -203,7 +139,7 @@
         if (!accounts || accounts.length === 0) {
           const empty = document.createElement("div");
           empty.className = "acct-meta";
-          empty.textContent = "No external accounts connected yet.";
+          empty.textContent = t("plugin.external_mail.ui.no_accounts", "No external accounts connected yet.");
           list.appendChild(empty);
           notifyResize();
           return;
@@ -226,12 +162,12 @@
 
           const syncBtn = document.createElement("button");
           syncBtn.type = "button";
-          syncBtn.textContent = "Sync";
+          syncBtn.textContent = t("plugin.external_mail.ui.sync", "Sync");
           syncBtn.addEventListener("click", async () => {
-            setStatus("list-status", "Syncing...", false);
+            setStatus("list-status", t("plugin.external_mail.ui.syncing", "Syncing..."), false);
             try {
               await rpc("POST", "/accounts/" + encodeURIComponent(acct.id) + "/sync");
-              setStatus("list-status", "Sync complete.", false);
+              setStatus("list-status", t("plugin.external_mail.ui.sync_done", "Sync complete."), false);
               bridge.notify("success", "plugin.external_mail.sync_complete").catch(() => {});
               loadAll();
             } catch (err) {
@@ -242,7 +178,7 @@
           const delBtn = document.createElement("button");
           delBtn.type = "button";
           delBtn.className = "danger";
-          delBtn.textContent = "Remove";
+          delBtn.textContent = t("plugin.external_mail.ui.remove", "Remove");
           delBtn.addEventListener("click", async () => {
             try {
               await rpc("DELETE", "/accounts/" + encodeURIComponent(acct.id));
@@ -275,7 +211,7 @@
             const btn = document.createElement("button");
             btn.type = "button";
             btn.className = "primary";
-            btn.textContent = "Connect Gmail";
+            btn.textContent = t("plugin.external_mail.ui.connect_gmail", "Connect Gmail");
             btn.addEventListener("click", () => startOAuth("gmail"));
             oauthRow.appendChild(btn);
           }
@@ -283,7 +219,7 @@
             const btn = document.createElement("button");
             btn.type = "button";
             btn.className = "primary";
-            btn.textContent = "Connect Outlook / M365";
+            btn.textContent = t("plugin.external_mail.ui.connect_msgraph", "Connect Outlook / M365");
             btn.addEventListener("click", () => startOAuth("msgraph"));
             oauthRow.appendChild(btn);
           }
@@ -294,21 +230,21 @@
       }
 
       document.getElementById("btn-test").addEventListener("click", async () => {
-        setStatus("form-status", "Testing connection...", false);
+        setStatus("form-status", t("plugin.external_mail.ui.testing_connection", "Testing connection..."), false);
         try {
           await rpc("POST", "/accounts/test", buildIMAPPayload());
-          setStatus("form-status", "Connection succeeded.", false);
+          setStatus("form-status", t("plugin.external_mail.ui.connection_succeeded", "Connection succeeded."), false);
         } catch (err) {
           setStatus("form-status", err.message, true);
         }
       });
 
       document.getElementById("btn-add").addEventListener("click", async () => {
-        setStatus("form-status", "Adding account...", false);
+        setStatus("form-status", t("plugin.external_mail.ui.adding_account", "Adding account..."), false);
         try {
           await rpc("POST", "/accounts", buildIMAPPayload());
           document.getElementById("imap-pass").value = "";
-          setStatus("form-status", "Account added.", false);
+          setStatus("form-status", t("plugin.external_mail.ui.account_added_status", "Account added."), false);
           bridge.notify("success", "plugin.external_mail.account_added").catch(() => {});
           loadAll();
         } catch (err) {
@@ -318,7 +254,10 @@
 
       async function init() {
         try {
-          await bridge.syncThemeTokens();
+          await Promise.all([
+            bridge.syncThemeTokens(),
+            bridge.loadTranslations()
+          ]);
         } finally {
           await loadAll();
           notifyResize();

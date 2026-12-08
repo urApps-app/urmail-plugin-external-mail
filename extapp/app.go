@@ -149,6 +149,35 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		_, _ = p.sync.SyncAccount(ctx, cfg, &acct)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": acct.Redact()})
 
+	case method == http.MethodGet && path == "/widget":
+		accts, err := p.sync.ListAccounts(ctx, mailboxID)
+		if err != nil {
+			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		}
+		errCount := 0
+		for _, a := range accts {
+			if a.AuthStatus != "" && a.AuthStatus != AuthStatusOK {
+				errCount++
+			}
+		}
+		subtitle := "No accounts connected"
+		badge := "Idle"
+		if len(accts) > 0 {
+			if errCount > 0 {
+				subtitle = fmt.Sprintf("%d connected · %d need attention", len(accts), errCount)
+				badge = "Attention"
+			} else {
+				subtitle = fmt.Sprintf("%d connected · Synced", len(accts))
+				badge = "Connected"
+			}
+		}
+		return jsonMarshalResponse(http.StatusOK, map[string]any{
+			"value":        fmt.Sprintf("%d", len(accts)),
+			"subtitle":     subtitle,
+			"badge":        badge,
+			"action_route": "/workspace/settings?tab=plugin:external-mail",
+		})
+
 	case method == http.MethodGet && path == "/accounts":
 		accts, err := p.sync.ListAccounts(ctx, mailboxID)
 		if err != nil {

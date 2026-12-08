@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "external-mail",
   "name": "External Mail Sync",
-  "version": "1.2.4",
+  "version": "1.3.0",
   "publisher": "urmail-official",
   "description": "Connect and synchronize external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.",
   "license": "AGPL-3.0",
@@ -72,11 +72,81 @@
       "sandbox": ["allow-scripts"]
     }
   ],
+  "command_actions": [
+    {
+      "id": "sync_external_now",
+      "label_key": "plugin.external_mail.command.sync_now",
+      "keywords": ["external", "mail", "sync", "imap", "gmail"],
+      "icon": "mail-plus",
+      "action": "navigate",
+      "route": "/workspace/apps/external-mail"
+    },
+    {
+      "id": "manage_external_accounts",
+      "label_key": "plugin.external_mail.command.manage_accounts",
+      "keywords": ["external", "mail", "accounts", "imap", "oauth"],
+      "icon": "mail-plus",
+      "action": "navigate",
+      "route": "/workspace/settings?tab=plugin:external-mail"
+    }
+  ],
+  "home_widgets": [
+    {
+      "id": "external_mail_status",
+      "title_key": "plugin.external_mail.widget.title",
+      "icon": "mail-plus",
+      "size": "1x1",
+      "kind": "declarative",
+      "rpc_path": "/widget"
+    }
+  ],
   "config_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "External Mail Sync Configuration",
     "type": "object",
     "additionalProperties": false,
+    "x-sections": [
+      {
+        "id": "sync_settings",
+        "title": "Sync Settings",
+        "title_key": "plugin.external-mail.section.sync",
+        "fields": ["sync_interval_seconds", "sync_window_days", "body_cache_ttl_seconds"],
+        "x-actions": [
+          {
+            "id": "sync_now",
+            "label": "Sync External Mailboxes Now",
+            "label_key": "plugin.external_mail.action.sync_now",
+            "variant": "outline"
+          }
+        ]
+      },
+      {
+        "id": "google_oauth",
+        "title": "Google OAuth",
+        "title_key": "plugin.external-mail.section.google_oauth",
+        "fields": ["google_enabled", "google_client_id", "google_client_secret", "google_redirect_uri"]
+      },
+      {
+        "id": "microsoft_oauth",
+        "title": "Microsoft OAuth",
+        "title_key": "plugin.external-mail.section.microsoft_oauth",
+        "fields": ["msgraph_enabled", "msgraph_client_id", "msgraph_client_secret", "msgraph_redirect_uri"]
+      },
+      {
+        "id": "binding_limits",
+        "title": "Account Binding & Limits",
+        "title_key": "plugin.external-mail.section.binding_limits",
+        "fields": ["allow_private_endpoints", "allow_user_binding", "max_accounts_per_mailbox", "max_indexed_messages_per_folder"]
+      }
+    ],
+    "x-actions": [
+      {
+        "id": "sync_now",
+        "label": "Sync External Mailboxes Now",
+        "label_key": "plugin.external_mail.action.sync_now",
+        "variant": "outline"
+      }
+    ],
     "properties": {
       "sync_interval_seconds": {
         "type": "integer",
@@ -105,18 +175,21 @@
       "google_client_id": {
         "type": "string",
         "title": "Google OAuth Client ID",
-        "description": "Client ID from Google Cloud Console."
+        "description": "Client ID from Google Cloud Console.",
+        "x-visible-when": { "field": "google_enabled", "equals": true }
       },
       "google_client_secret": {
         "type": "string",
         "title": "Google OAuth Client Secret",
         "description": "Client Secret from Google Cloud Console.",
-        "format": "password"
+        "format": "password",
+        "x-visible-when": { "field": "google_enabled", "equals": true }
       },
       "google_redirect_uri": {
         "type": "string",
         "title": "Google OAuth Redirect URI",
-        "description": "HTTPS callback URL ending with /api/v1/oauth/plugin/external-mail/callback."
+        "description": "HTTPS callback URL ending with /api/v1/oauth/plugin/external-mail/callback.",
+        "x-visible-when": { "field": "google_enabled", "equals": true }
       },
       "msgraph_enabled": {
         "type": "boolean",
@@ -127,18 +200,21 @@
       "msgraph_client_id": {
         "type": "string",
         "title": "Microsoft OAuth Client ID",
-        "description": "Application (client) ID from Microsoft Entra ID."
+        "description": "Application (client) ID from Microsoft Entra ID.",
+        "x-visible-when": { "field": "msgraph_enabled", "equals": true }
       },
       "msgraph_client_secret": {
         "type": "string",
         "title": "Microsoft OAuth Client Secret",
         "description": "Client secret from Microsoft Entra ID.",
-        "format": "password"
+        "format": "password",
+        "x-visible-when": { "field": "msgraph_enabled", "equals": true }
       },
       "msgraph_redirect_uri": {
         "type": "string",
         "title": "Microsoft OAuth Redirect URI",
-        "description": "HTTPS callback URL ending with /api/v1/oauth/plugin/external-mail/callback."
+        "description": "HTTPS callback URL ending with /api/v1/oauth/plugin/external-mail/callback.",
+        "x-visible-when": { "field": "msgraph_enabled", "equals": true }
       },
       "allow_private_endpoints": {
         "type": "boolean",
