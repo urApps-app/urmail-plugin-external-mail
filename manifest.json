@@ -3,7 +3,8 @@
   "kind": "plugin",
   "id": "external-mail",
   "name": "External Mail Sync",
-  "version": "1.3.2",
+  "version": "2.0.0",
+  "nav_placement": "rail",
   "publisher": "urmail-official",
   "description": "Connect and synchronize external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.",
   "license": "AGPL-3.0",
@@ -97,7 +98,27 @@
       "icon": "mail-plus",
       "size": "1x1",
       "kind": "declarative",
-      "rpc_path": "/widget"
+      "rpc_path": "/widget",
+      "default_enabled": true,
+      "config_schema": {
+        "type": "object",
+        "properties": {
+          "max_accounts": {
+            "type": "integer",
+            "title": "Max Accounts Shown",
+            "title_key": "plugin.external_mail.widget.config.max_accounts",
+            "default": 5,
+            "minimum": 1,
+            "maximum": 20
+          },
+          "show_sync_button": {
+            "type": "boolean",
+            "title": "Show Quick Open Link",
+            "title_key": "plugin.external_mail.widget.config.show_sync_button",
+            "default": true
+          }
+        }
+      }
     }
   ],
   "config_schema": {

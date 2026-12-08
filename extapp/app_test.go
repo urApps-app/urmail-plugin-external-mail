@@ -1156,3 +1156,85 @@ func TestValidateOAuthRedirectURIPath(t *testing.T) {
 		t.Fatalf("expected legacy callback path to be rejected")
 	}
 }
+
+func TestLifecycleOnActivateAndDeactivate(t *testing.T) {
+	plat := newMockPlatform()
+	p, err := NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+	ctx := context.Background()
+
+	actResp := p.OnActivate(ctx, 1700000000)
+	if !actResp.OK || actResp.Error != "" {
+		t.Fatalf("OnActivate failed: %+v", actResp)
+	}
+
+	deactResp := p.OnDeactivate(ctx, 1700000010)
+	if !deactResp.OK || deactResp.Error != "" {
+		t.Fatalf("OnDeactivate failed: %+v", deactResp)
+	}
+}
+
+func TestWidgetRPCConfigAndVisibility(t *testing.T) {
+	plat := newMockPlatform()
+	// When allow_user_binding is false and 0 accounts -> visible=false.
+	plat.configJSON = `{"plugin_id":"external-mail","config":{"allow_user_binding":false}}`
+	p, err := NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+
+	st, res := callPluginHTTP(t, p, http.MethodGet, "/widget", "", "1", nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /widget failed: %d %v", st, res)
+	}
+	if res["visible"] != false {
+		t.Fatalf("expected visible=false when binding disabled and 0 accounts, got %v", res["visible"])
+	}
+
+	// Enable binding and add 2 accounts.
+	plat.configJSON = `{"plugin_id":"external-mail","config":{"allow_user_binding":true}}`
+	ctx := context.Background()
+	for i := 1; i <= 2; i++ {
+		if err := p.sync.SaveAccount(ctx, &LinkedAccount{
+			ID:        fmt.Sprintf("acct-%d", i),
+			MailboxID: 1,
+			Provider:  ProviderGenericIMAPSMTP,
+			Email:     fmt.Sprintf("user%d@example.com", i),
+			Enabled:   true,
+		}); err != nil {
+			t.Fatalf("SaveAccount %d: %v", i, err)
+		}
+	}
+
+	// Default config: visible=true, action_route set.
+	st, res = callPluginHTTP(t, p, http.MethodGet, "/widget", "", "1", nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /widget failed: %d %v", st, res)
+	}
+	if res["visible"] != true {
+		t.Fatalf("expected visible=true, got %v", res["visible"])
+	}
+	if res["value"] != "2" {
+		t.Fatalf("expected value=2, got %v", res["value"])
+	}
+	if res["action_route"] != "/workspace/apps/external-mail" {
+		t.Fatalf("expected action_route=/workspace/apps/external-mail, got %v", res["action_route"])
+	}
+
+	// Custom ?config= with max_accounts=1 and show_sync_button=false.
+	st, res = callPluginHTTP(t, p, http.MethodGet, "/widget", `config=%7B%22max_accounts%22%3A1%2C%22show_sync_button%22%3Afalse%7D`, "1", nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /widget with config failed: %d %v", st, res)
+	}
+	if res["visible"] != true {
+		t.Fatalf("expected visible=true, got %v", res["visible"])
+	}
+	if sub, _ := res["subtitle"].(string); !strings.Contains(sub, "1 of 2 shown") {
+		t.Fatalf("expected subtitle to reflect max_accounts=1, got %q", sub)
+	}
+	if _, hasRoute := res["action_route"]; hasRoute {
+		t.Fatalf("expected action_route omitted when show_sync_button=false, got %v", res["action_route"])
+	}
+}

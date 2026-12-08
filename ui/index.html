@@ -3,95 +3,563 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title data-i18n="plugin.external_mail.slot.app_title">External Mail Accounts</title>
+  <title data-i18n="plugin.external_mail.slot.app_title">External Mail</title>
   <link rel="stylesheet" href="/_plugin-sdk/ui-base.css" />
   <style>html:not(.urmail-ui-ready) body{opacity:0}body{transition:opacity 120ms ease-out}</style>
   <style>
     :root {
       color-scheme: light dark;
     }
-    body {
-      padding: 16px;
+
+    html, body {
+      height: 100%;
     }
+
+    body.mode-settings {
+      padding: 16px;
+      height: auto;
+    }
+
+    body.mode-app {
+      padding: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      background: var(--vellum-bg);
+      color: var(--vellum-fg);
+    }
+
+    /* Shared helpers */
+    .hidden { display: none !important; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .spacer { flex: 1 1 auto; }
+    .muted { color: var(--vellum-muted-fg); font-size: 12px; }
+    .status { font-size: 12px; color: var(--vellum-muted-fg); margin-top: 6px; min-height: 16px; }
+    .status.error { color: var(--vellum-danger); }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 500;
+      border-radius: 999px;
+      background: var(--vellum-secondary);
+      color: var(--vellum-secondary-fg);
+      border: 1px solid var(--vellum-border);
+    }
+    .badge.ok { color: #15803d; border-color: color-mix(in srgb, #15803d 30%, transparent); background: color-mix(in srgb, #15803d 10%, transparent); }
+    .badge.warn { color: #b45309; border-color: color-mix(in srgb, #b45309 30%, transparent); background: color-mix(in srgb, #b45309 10%, transparent); }
+
+    /* Settings mode layout */
     .card {
       margin-bottom: 12px;
-      border-radius: var(--vellum-radius-md, var(--radius, 0.5rem));
+      padding: 14px;
+      border: 1px solid var(--vellum-border);
+      background: var(--vellum-surface);
+      border-radius: var(--vellum-radius);
     }
-    h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
-    input, select { margin-bottom: 10px; }
-    .grid { display: grid; grid-template-columns: 1fr 120px; gap: 8px; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .card h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 120px; gap: 8px; }
     .acct-item {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       padding: 10px;
-      border: 1px solid var(--border);
-      border-radius: var(--vellum-radius-sm, var(--radius, 0.375rem));
-      background: var(--bg);
-      color: var(--ink);
+      border: 1px solid var(--vellum-border);
+      border-radius: var(--vellum-radius);
+      background: var(--vellum-bg);
       margin-bottom: 8px;
     }
-    .acct-meta { font-size: 12px; color: var(--muted); }
-    .status { font-size: 12px; color: var(--muted); margin-top: 8px; }
-    .status.error { color: var(--danger); }
+
+    /* Standalone Workspace App 3-pane layout */
+    .app-topbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--vellum-border);
+      background: var(--vellum-surface);
+      flex-shrink: 0;
+    }
+    .app-title {
+      font-size: 15px;
+      font-weight: 600;
+      margin: 0;
+    }
+    .app-shell {
+      display: grid;
+      grid-template-columns: 240px 340px 1fr;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      border-right: 1px solid var(--vellum-border);
+    }
+    .pane:last-child { border-right: none; }
+    .pane-scroll {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 8px;
+    }
+    .sidebar {
+      background: var(--vellum-surface-muted);
+    }
+    .section-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--vellum-muted-fg);
+      padding: 8px 8px 4px;
+    }
+    .nav-btn {
+      width: 100%;
+      justify-content: space-between;
+      text-align: left;
+      padding: 7px 10px;
+      min-height: 34px;
+      margin-bottom: 2px;
+      border: 1px solid transparent;
+      background: transparent;
+      font-size: 13px;
+      font-weight: 400;
+    }
+    .nav-btn:hover {
+      background: var(--vellum-secondary);
+    }
+    .nav-btn.active {
+      background: var(--vellum-surface);
+      border-color: var(--vellum-border);
+      font-weight: 600;
+    }
+    .nav-btn-main {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .nav-btn-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #16a34a;
+    }
+    .dot.warn { background: #d97706; }
+    .dot.err { background: #dc2626; }
+
+    /* Message list */
+    .list-toolbar {
+      padding: 8px;
+      border-bottom: 1px solid var(--vellum-border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      background: var(--vellum-surface);
+    }
+    .chip {
+      min-height: 28px;
+      padding: 3px 10px;
+      font-size: 12px;
+    }
+    .chip.active {
+      background: var(--vellum-primary);
+      border-color: var(--vellum-primary);
+      color: var(--vellum-primary-fg);
+    }
+    .msg-row {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      text-align: left;
+      padding: 10px;
+      margin-bottom: 4px;
+      border-radius: var(--vellum-radius);
+      border: 1px solid transparent;
+      background: var(--vellum-surface);
+      cursor: pointer;
+      gap: 3px;
+    }
+    .msg-row:hover {
+      border-color: var(--vellum-border);
+      background: var(--vellum-surface-muted);
+    }
+    .msg-row.active {
+      border-color: var(--vellum-primary);
+      background: color-mix(in srgb, var(--vellum-primary) 7%, var(--vellum-surface));
+    }
+    .msg-row.unread .msg-sender,
+    .msg-row.unread .msg-subject {
+      font-weight: 600;
+    }
+    .msg-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+    }
+    .msg-sender {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--vellum-fg);
+    }
+    .msg-date {
+      font-size: 11px;
+      color: var(--vellum-muted-fg);
+      flex-shrink: 0;
+    }
+    .msg-subject {
+      font-size: 13px;
+      color: var(--vellum-fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .msg-snippet {
+      font-size: 12px;
+      color: var(--vellum-muted-fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Reading pane */
+    .reader-empty {
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--vellum-muted-fg);
+      font-size: 13px;
+      padding: 24px;
+    }
+    .reader-header {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--vellum-border);
+      background: var(--vellum-surface);
+    }
+    .reader-subject {
+      font-size: 16px;
+      font-weight: 600;
+      margin: 0 0 8px;
+    }
+    .reader-meta {
+      font-size: 12px;
+      color: var(--vellum-muted-fg);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      margin-bottom: 10px;
+    }
+    .reader-attachments {
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--vellum-border);
+      background: var(--vellum-surface-muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .reader-body-wrap {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--vellum-bg);
+    }
+    .reader-iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #ffffff;
+    }
+    .reader-text {
+      margin: 0;
+      padding: 16px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: var(--vellum-font-sans);
+      font-size: 13.5px;
+      line-height: 1.6;
+      overflow-y: auto;
+      flex: 1 1 auto;
+    }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 50;
+    }
+    .modal-panel {
+      width: 100%;
+      max-width: 620px;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--vellum-surface);
+      border: 1px solid var(--vellum-border);
+      border-radius: var(--vellum-radius);
+      overflow: hidden;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.22);
+    }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--vellum-border);
+    }
+    .modal-head h3 { margin: 0; font-size: 15px; }
+    .modal-body {
+      padding: 14px 16px;
+      overflow-y: auto;
+      flex: 1 1 auto;
+    }
+    .modal-body input, .modal-body select, .modal-body textarea {
+      margin-bottom: 10px;
+    }
+
+    @media (max-width: 900px) {
+      .app-shell {
+        grid-template-columns: 200px 1fr;
+      }
+      .reader-pane {
+        display: none;
+      }
+      .reader-pane.mobile-open {
+        display: flex;
+        position: fixed;
+        inset: 49px 0 0 0;
+        z-index: 30;
+        background: var(--vellum-bg);
+      }
+    }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h2 data-i18n="plugin.external_mail.ui.connected_accounts">Connected External Accounts</h2>
-    <div id="oauth-row" class="row" style="margin-bottom:10px;"></div>
-    <div id="accounts-list"></div>
-    <div id="list-status" class="status"></div>
+  <!-- Standalone Workspace App View (?slot=app) -->
+  <div id="app-root" class="hidden" style="display:flex;flex-direction:column;height:100%;">
+    <header class="app-topbar">
+      <h1 class="app-title" data-i18n="plugin.external_mail.slot.app">External Mail</h1>
+      <div class="spacer"></div>
+      <span id="app-status" class="muted"></span>
+      <button id="btn-app-compose" class="primary" type="button" data-i18n="plugin.external_mail.ui.compose">Compose</button>
+      <button id="btn-app-sync-all" type="button" data-i18n="plugin.external_mail.ui.sync_all">Sync All</button>
+      <button id="btn-app-manage" type="button" data-i18n="plugin.external_mail.ui.manage_accounts">Manage Accounts</button>
+    </header>
+
+    <div class="app-shell">
+      <!-- Left Sidebar: Account Switcher + Folders -->
+      <aside class="pane sidebar">
+        <div class="pane-scroll">
+          <div class="section-label" data-i18n="plugin.external_mail.ui.accounts">Accounts</div>
+          <div id="app-accounts-nav"></div>
+          <div id="app-folders-section" class="hidden">
+            <div class="section-label" data-i18n="plugin.external_mail.ui.folders">Folders</div>
+            <div id="app-folders-nav"></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Middle Pane: Message List -->
+      <section class="pane">
+        <div class="list-toolbar">
+          <div class="row" style="flex-wrap:nowrap;">
+            <input id="msg-search" type="search" placeholder="Search messages..." data-i18n-placeholder="plugin.external_mail.ui.search_placeholder" style="margin-bottom:0;" />
+            <button id="btn-msg-refresh" type="button" data-i18n="plugin.external_mail.ui.refresh">Refresh</button>
+          </div>
+          <div class="row">
+            <button id="chip-unread" type="button" class="chip" data-i18n="plugin.external_mail.ui.unread_only">Unread</button>
+            <button id="chip-starred" type="button" class="chip" data-i18n="plugin.external_mail.ui.starred_only">Starred</button>
+          </div>
+        </div>
+        <div id="msg-list-scroll" class="pane-scroll">
+          <div id="msg-list"></div>
+          <div id="msg-load-more-wrap" class="hidden" style="padding:8px;text-align:center;">
+            <button id="btn-load-more" type="button" data-i18n="plugin.external_mail.ui.load_more">Load More</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Pane: Reading Pane -->
+      <main id="reader-pane" class="pane reader-pane">
+        <div id="reader-empty" class="reader-empty" data-i18n="plugin.external_mail.ui.select_message">Select a message to read</div>
+        <div id="reader-content" class="hidden" style="display:flex;flex-direction:column;height:100%;min-height:0;">
+          <div class="reader-header">
+            <h2 id="reader-subject" class="reader-subject"></h2>
+            <div class="reader-meta">
+              <div id="reader-from"></div>
+              <div id="reader-to"></div>
+              <div id="reader-cc" class="hidden"></div>
+              <div id="reader-date"></div>
+            </div>
+            <div class="row">
+              <button id="btn-reply" class="primary" type="button" data-i18n="plugin.external_mail.ui.reply">Reply</button>
+              <button id="btn-toggle-read" type="button" data-i18n="plugin.external_mail.ui.mark_unread">Mark Unread</button>
+              <button id="btn-toggle-star" type="button" data-i18n="plugin.external_mail.ui.star">Star</button>
+              <button id="btn-delete-msg" class="danger" type="button" data-i18n="plugin.external_mail.ui.delete_message">Delete</button>
+            </div>
+          </div>
+          <div id="reader-attachments" class="reader-attachments hidden"></div>
+          <div class="reader-body-wrap">
+            <iframe id="reader-iframe" class="reader-iframe hidden" sandbox=""></iframe>
+            <pre id="reader-text" class="reader-text hidden"></pre>
+          </div>
+        </div>
+      </main>
+    </div>
   </div>
 
-  <div class="card">
-    <h2 data-i18n="plugin.external_mail.ui.add_imap_account">Add IMAP / SMTP Account</h2>
-    <label for="imap-email" data-i18n="plugin.external_mail.ui.email_address">Email Address</label>
-    <input id="imap-email" type="email" placeholder="user@example.com" data-i18n-placeholder="plugin.external_mail.ui.email_placeholder" />
-    <div class="grid">
-      <div>
-        <label for="imap-host" data-i18n="plugin.external_mail.ui.imap_host">IMAP Host</label>
-        <input id="imap-host" type="text" placeholder="imap.example.com" />
+  <!-- Settings View & Reusable Account Management Content -->
+  <div id="settings-root" class="hidden"></div>
+
+  <!-- Accounts / OAuth / IMAP Modal (App Mode) -->
+  <div id="accounts-modal" class="modal-backdrop hidden">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h3 data-i18n="plugin.external_mail.ui.manage_accounts">Manage Accounts</h3>
+        <button id="btn-close-accounts-modal" type="button" data-i18n="plugin.external_mail.ui.close">Close</button>
       </div>
-      <div>
-        <label for="imap-port" data-i18n="plugin.external_mail.ui.imap_port">IMAP Port</label>
-        <input id="imap-port" type="number" value="993" />
-      </div>
+      <div id="accounts-modal-body" class="modal-body"></div>
     </div>
-    <div class="grid">
-      <div>
-        <label for="smtp-host" data-i18n="plugin.external_mail.ui.smtp_host">SMTP Host</label>
-        <input id="smtp-host" type="text" placeholder="smtp.example.com" />
-      </div>
-      <div>
-        <label for="smtp-port" data-i18n="plugin.external_mail.ui.smtp_port">SMTP Port</label>
-        <input id="smtp-port" type="number" value="465" />
-      </div>
-    </div>
-    <label for="imap-user" data-i18n="plugin.external_mail.ui.username">Username</label>
-    <input id="imap-user" type="text" placeholder="user@example.com" data-i18n-placeholder="plugin.external_mail.ui.email_placeholder" />
-    <label for="imap-pass" data-i18n="plugin.external_mail.ui.password">Password / App Password</label>
-    <input id="imap-pass" type="password" />
-    <div class="row">
-      <button id="btn-test" type="button" data-i18n="plugin.external_mail.ui.test_connection">Test Connection</button>
-      <button id="btn-add" class="primary" type="button" data-i18n="plugin.external_mail.ui.add_account">Add Account</button>
-    </div>
-    <div id="form-status" class="status"></div>
   </div>
 
-  <script src="./plugin-ui-sdk.js"></script>
+  <!-- Compose / Reply Modal -->
+  <div id="compose-modal" class="modal-backdrop hidden">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h3 id="compose-modal-title" data-i18n="plugin.external_mail.ui.compose">Compose</h3>
+        <button id="btn-close-compose" type="button" data-i18n="plugin.external_mail.ui.close">Close</button>
+      </div>
+      <div class="modal-body">
+        <label for="compose-account" data-i18n="plugin.external_mail.ui.from_account">From Account</label>
+        <select id="compose-account"></select>
+        <label for="compose-to" data-i18n="plugin.external_mail.ui.to">To</label>
+        <input id="compose-to" type="text" placeholder="recipient@example.com" />
+        <label for="compose-cc" data-i18n="plugin.external_mail.ui.cc">Cc</label>
+        <input id="compose-cc" type="text" placeholder="cc@example.com" />
+        <label for="compose-subject" data-i18n="plugin.external_mail.ui.subject">Subject</label>
+        <input id="compose-subject" type="text" />
+        <label for="compose-body" data-i18n="plugin.external_mail.ui.body">Message</label>
+        <textarea id="compose-body" rows="8"></textarea>
+        <div class="row">
+          <button id="btn-send-mail" class="primary" type="button" data-i18n="plugin.external_mail.ui.send">Send</button>
+          <button id="btn-cancel-compose" type="button" data-i18n="plugin.external_mail.ui.cancel">Cancel</button>
+        </div>
+        <div id="compose-status" class="status"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Template for Account Management Panels -->
+  <template id="account-manager-template">
+    <div class="card">
+      <h2 data-i18n="plugin.external_mail.ui.connected_accounts">Connected External Accounts</h2>
+      <div id="oauth-row" class="row" style="margin-bottom:10px;"></div>
+      <div id="accounts-list"></div>
+      <div id="list-status" class="status"></div>
+    </div>
+
+    <div class="card">
+      <h2 data-i18n="plugin.external_mail.ui.add_imap_account">Add IMAP / SMTP Account</h2>
+      <label for="imap-email" data-i18n="plugin.external_mail.ui.email_address">Email Address</label>
+      <input id="imap-email" type="email" placeholder="user@example.com" data-i18n-placeholder="plugin.external_mail.ui.email_placeholder" />
+      <div class="grid-2">
+        <div>
+          <label for="imap-host" data-i18n="plugin.external_mail.ui.imap_host">IMAP Host</label>
+          <input id="imap-host" type="text" placeholder="imap.example.com" />
+        </div>
+        <div>
+          <label for="imap-port" data-i18n="plugin.external_mail.ui.imap_port">IMAP Port</label>
+          <input id="imap-port" type="number" value="993" />
+        </div>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label for="smtp-host" data-i18n="plugin.external_mail.ui.smtp_host">SMTP Host</label>
+          <input id="smtp-host" type="text" placeholder="smtp.example.com" />
+        </div>
+        <div>
+          <label for="smtp-port" data-i18n="plugin.external_mail.ui.smtp_port">SMTP Port</label>
+          <input id="smtp-port" type="number" value="465" />
+        </div>
+      </div>
+      <label for="imap-user" data-i18n="plugin.external_mail.ui.username">Username</label>
+      <input id="imap-user" type="text" placeholder="user@example.com" data-i18n-placeholder="plugin.external_mail.ui.email_placeholder" />
+      <label for="imap-pass" data-i18n="plugin.external_mail.ui.password">Password / App Password</label>
+      <input id="imap-pass" type="password" />
+      <div class="row">
+        <button id="btn-test" type="button" data-i18n="plugin.external_mail.ui.test_connection">Test Connection</button>
+        <button id="btn-add" class="primary" type="button" data-i18n="plugin.external_mail.ui.add_account">Add Account</button>
+      </div>
+      <div id="form-status" class="status"></div>
+    </div>
+  </template>
+
+  <script src="/_plugin-sdk/plugin-ui-sdk.js"></script>
   <script>
     (function () {
       const sdk = window.UrmailPluginUISDK;
       const bridge = sdk.createPluginUIBridge();
+      const params = new URLSearchParams(window.location.search);
+      const isAppMode = params.get("slot") === "app";
+
+      const state = {
+        accounts: [],
+        selectedAccountId: "", // "" = Unified Inbox
+        selectedFolder: "INBOX",
+        folders: [],
+        messages: [],
+        nextCursor: "",
+        hasMore: false,
+        offset: 0,
+        unreadOnly: false,
+        starredOnly: false,
+        searchQuery: "",
+        selectedMsg: null, // { accountId, id, detail }
+        inReplyTo: ""
+      };
 
       function t(key, fallback) {
         return bridge.t(key, fallback);
       }
 
+      function applyStaticI18n(root) {
+        (root || document).querySelectorAll("[data-i18n]").forEach((el) => {
+          const key = el.getAttribute("data-i18n");
+          el.textContent = t(key, el.textContent);
+        });
+        (root || document).querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+          const key = el.getAttribute("data-i18n-placeholder");
+          el.setAttribute("placeholder", t(key, el.getAttribute("placeholder") || ""));
+        });
+      }
+
       function notifyResize() {
-        bridge.resize(document.documentElement.scrollHeight).catch(() => {});
+        if (!isAppMode) {
+          bridge.resize(document.documentElement.scrollHeight).catch(() => {});
+        }
       }
 
       function rpc(method, path, body) {
@@ -100,9 +568,39 @@
 
       function setStatus(id, text, isErr) {
         const el = document.getElementById(id);
+        if (!el) return;
         el.textContent = text || "";
         el.className = isErr ? "status error" : "status";
         notifyResize();
+      }
+
+      function mountAccountManager(container) {
+        const tpl = document.getElementById("account-manager-template");
+        container.replaceChildren(tpl.content.cloneNode(true));
+        applyStaticI18n(container);
+
+        document.getElementById("btn-test").addEventListener("click", async () => {
+          setStatus("form-status", t("plugin.external_mail.ui.testing_connection", "Testing connection..."), false);
+          try {
+            await rpc("POST", "/accounts/test", buildIMAPPayload());
+            setStatus("form-status", t("plugin.external_mail.ui.connection_succeeded", "Connection succeeded."), false);
+          } catch (err) {
+            setStatus("form-status", err.message, true);
+          }
+        });
+
+        document.getElementById("btn-add").addEventListener("click", async () => {
+          setStatus("form-status", t("plugin.external_mail.ui.adding_account", "Adding account..."), false);
+          try {
+            await rpc("POST", "/accounts", buildIMAPPayload());
+            document.getElementById("imap-pass").value = "";
+            setStatus("form-status", t("plugin.external_mail.ui.account_added_status", "Account added."), false);
+            bridge.notify("success", "plugin.external_mail.account_added").catch(() => {});
+            await refreshAccountsAndData();
+          } catch (err) {
+            setStatus("form-status", err.message, true);
+          }
+        });
       }
 
       function buildIMAPPayload() {
@@ -135,12 +633,13 @@
         }
       }
 
-      function renderAccounts(accounts) {
+      function renderAccountsManagerList(accounts) {
         const list = document.getElementById("accounts-list");
+        if (!list) return;
         list.replaceChildren();
         if (!accounts || accounts.length === 0) {
           const empty = document.createElement("div");
-          empty.className = "acct-meta";
+          empty.className = "muted";
           empty.textContent = t("plugin.external_mail.ui.no_accounts", "No external accounts connected yet.");
           list.appendChild(empty);
           notifyResize();
@@ -152,10 +651,11 @@
 
           const info = document.createElement("div");
           const title = document.createElement("div");
+          title.style.fontWeight = "500";
           title.textContent = acct.email || acct.id;
           const meta = document.createElement("div");
-          meta.className = "acct-meta";
-          meta.textContent = (acct.provider || "") + " - " + (acct.auth_status || "ok");
+          meta.className = "muted";
+          meta.textContent = (acct.provider || "") + " · " + (acct.auth_status || "ok");
           info.appendChild(title);
           info.appendChild(meta);
 
@@ -171,7 +671,7 @@
               await rpc("POST", "/accounts/" + encodeURIComponent(acct.id) + "/sync");
               setStatus("list-status", t("plugin.external_mail.ui.sync_done", "Sync complete."), false);
               bridge.notify("success", "plugin.external_mail.sync_complete").catch(() => {});
-              loadAll();
+              await refreshAccountsAndData();
             } catch (err) {
               setStatus("list-status", err.message, true);
             }
@@ -185,7 +685,10 @@
             try {
               await rpc("DELETE", "/accounts/" + encodeURIComponent(acct.id));
               bridge.notify("info", "plugin.external_mail.account_removed").catch(() => {});
-              loadAll();
+              if (state.selectedAccountId === acct.id) {
+                state.selectedAccountId = "";
+              }
+              await refreshAccountsAndData();
             } catch (err) {
               setStatus("list-status", err.message, true);
             }
@@ -200,13 +703,15 @@
         notifyResize();
       }
 
-      async function loadAll() {
-        try {
-          const [statusRes, acctsRes] = await Promise.all([
-            rpc("GET", "/status"),
-            rpc("GET", "/accounts")
-          ]);
-          const oauthRow = document.getElementById("oauth-row");
+      async function loadAccountsAndStatus() {
+        const [statusRes, acctsRes] = await Promise.all([
+          rpc("GET", "/status"),
+          rpc("GET", "/accounts")
+        ]);
+        state.accounts = (acctsRes && acctsRes.accounts) || [];
+
+        const oauthRow = document.getElementById("oauth-row");
+        if (oauthRow) {
           oauthRow.replaceChildren();
           const providers = (statusRes && statusRes.oauth_providers) || {};
           if (providers.gmail) {
@@ -225,34 +730,527 @@
             btn.addEventListener("click", () => startOAuth("msgraph"));
             oauthRow.appendChild(btn);
           }
-          renderAccounts((acctsRes && acctsRes.accounts) || []);
+        }
+        renderAccountsManagerList(state.accounts);
+      }
+
+      function formatAddresses(list) {
+        if (!Array.isArray(list) || list.length === 0) return "";
+        return list.map((a) => (a.name ? a.name + " <" + a.email + ">" : a.email)).join(", ");
+      }
+
+      function formatDate(iso) {
+        if (!iso) return "";
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return iso;
+        return d.toLocaleString();
+      }
+
+      function formatShortDate(iso) {
+        if (!iso) return "";
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return "";
+        const now = new Date();
+        if (d.toDateString() === now.toDateString()) {
+          return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        }
+        return d.toLocaleDateString([], { month: "short", day: "numeric" });
+      }
+
+      function renderSidebarNav() {
+        const nav = document.getElementById("app-accounts-nav");
+        nav.replaceChildren();
+
+        const unifiedBtn = document.createElement("button");
+        unifiedBtn.type = "button";
+        unifiedBtn.className = "nav-btn" + (state.selectedAccountId === "" ? " active" : "");
+        const uMain = document.createElement("span");
+        uMain.className = "nav-btn-main";
+        const uText = document.createElement("span");
+        uText.className = "nav-btn-text";
+        uText.textContent = t("plugin.external_mail.ui.unified_inbox", "Unified Inbox");
+        uMain.appendChild(uText);
+        const uCount = document.createElement("span");
+        uCount.className = "badge";
+        uCount.textContent = String(state.accounts.length);
+        unifiedBtn.appendChild(uMain);
+        unifiedBtn.appendChild(uCount);
+        unifiedBtn.addEventListener("click", () => {
+          state.selectedAccountId = "";
+          state.selectedFolder = "INBOX";
+          state.selectedMsg = null;
+          renderSidebarNav();
+          renderFoldersNav();
+          loadMessages(false);
+          clearReader();
+        });
+        nav.appendChild(unifiedBtn);
+
+        state.accounts.forEach((acct) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "nav-btn" + (state.selectedAccountId === acct.id ? " active" : "");
+
+          const main = document.createElement("span");
+          main.className = "nav-btn-main";
+          const dot = document.createElement("span");
+          dot.className = "dot" + (acct.auth_status === "reauth_required" ? " warn" : acct.auth_status === "error" ? " err" : "");
+          const label = document.createElement("span");
+          label.className = "nav-btn-text";
+          label.textContent = acct.email || acct.id;
+          main.appendChild(dot);
+          main.appendChild(label);
+
+          btn.appendChild(main);
+          btn.addEventListener("click", () => {
+            state.selectedAccountId = acct.id;
+            state.selectedFolder = "INBOX";
+            state.selectedMsg = null;
+            renderSidebarNav();
+            loadFolders(acct.id);
+            loadMessages(false);
+            clearReader();
+          });
+          nav.appendChild(btn);
+        });
+      }
+
+      async function loadFolders(accountId) {
+        const sec = document.getElementById("app-folders-section");
+        if (!accountId) {
+          sec.classList.add("hidden");
+          state.folders = [];
+          return;
+        }
+        sec.classList.remove("hidden");
+        const nav = document.getElementById("app-folders-nav");
+        nav.replaceChildren();
+        try {
+          const res = await rpc("GET", "/accounts/" + encodeURIComponent(accountId) + "/folders");
+          state.folders = (res && res.folders) || [];
+          renderFoldersNav();
         } catch (err) {
-          setStatus("list-status", err.message, true);
+          state.folders = [];
+          const e = document.createElement("div");
+          e.className = "muted";
+          e.textContent = err.message;
+          nav.appendChild(e);
         }
       }
 
-      document.getElementById("btn-test").addEventListener("click", async () => {
-        setStatus("form-status", t("plugin.external_mail.ui.testing_connection", "Testing connection..."), false);
-        try {
-          await rpc("POST", "/accounts/test", buildIMAPPayload());
-          setStatus("form-status", t("plugin.external_mail.ui.connection_succeeded", "Connection succeeded."), false);
-        } catch (err) {
-          setStatus("form-status", err.message, true);
+      function renderFoldersNav() {
+        const sec = document.getElementById("app-folders-section");
+        const nav = document.getElementById("app-folders-nav");
+        if (!state.selectedAccountId) {
+          sec.classList.add("hidden");
+          return;
         }
-      });
+        sec.classList.remove("hidden");
+        nav.replaceChildren();
+        state.folders.forEach((f) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "nav-btn" + (state.selectedFolder === f.id ? " active" : "");
+          const main = document.createElement("span");
+          main.className = "nav-btn-main";
+          const txt = document.createElement("span");
+          txt.className = "nav-btn-text";
+          txt.textContent = f.name || f.id;
+          main.appendChild(txt);
+          btn.appendChild(main);
+          if (f.unread_count > 0) {
+            const b = document.createElement("span");
+            b.className = "badge";
+            b.textContent = String(f.unread_count);
+            btn.appendChild(b);
+          }
+          btn.addEventListener("click", () => {
+            state.selectedFolder = f.id;
+            renderFoldersNav();
+            loadMessages(false);
+          });
+          nav.appendChild(btn);
+        });
+      }
 
-      document.getElementById("btn-add").addEventListener("click", async () => {
-        setStatus("form-status", t("plugin.external_mail.ui.adding_account", "Adding account..."), false);
-        try {
-          await rpc("POST", "/accounts", buildIMAPPayload());
-          document.getElementById("imap-pass").value = "";
-          setStatus("form-status", t("plugin.external_mail.ui.account_added_status", "Account added."), false);
-          bridge.notify("success", "plugin.external_mail.account_added").catch(() => {});
-          loadAll();
-        } catch (err) {
-          setStatus("form-status", err.message, true);
+      async function loadMessages(append) {
+        const appStatus = document.getElementById("app-status");
+        appStatus.textContent = t("plugin.external_mail.ui.loading", "Loading...");
+        if (!append) {
+          state.offset = 0;
+          state.nextCursor = "";
         }
-      });
+        try {
+          let msgs = [];
+          let hasMore = false;
+          let nextCursor = "";
+
+          if (!state.selectedAccountId) {
+            const qs = new URLSearchParams();
+            qs.set("limit", "40");
+            qs.set("offset", String(state.offset));
+            if (state.searchQuery) qs.set("q", state.searchQuery);
+            if (state.unreadOnly) qs.set("unread_only", "1");
+            if (state.starredOnly) qs.set("starred_only", "1");
+            const res = await rpc("GET", "/unified-inbox?" + qs.toString());
+            msgs = (res && res.messages) || [];
+            hasMore = Boolean(res && res.has_more);
+          } else {
+            const qs = new URLSearchParams();
+            qs.set("folder", state.selectedFolder || "INBOX");
+            qs.set("limit", "40");
+            if (state.searchQuery) qs.set("q", state.searchQuery);
+            if (append && state.nextCursor) {
+              qs.set("cursor", state.nextCursor);
+            } else if (append && state.offset > 0) {
+              qs.set("offset", String(state.offset));
+            }
+            const res = await rpc("GET", "/accounts/" + encodeURIComponent(state.selectedAccountId) + "/messages?" + qs.toString());
+            msgs = (res && res.messages) || [];
+            nextCursor = (res && res.next_cursor) || "";
+            hasMore = Boolean(nextCursor);
+          }
+
+          if (append) {
+            state.messages = state.messages.concat(msgs);
+          } else {
+            state.messages = msgs;
+          }
+          state.nextCursor = nextCursor;
+          state.hasMore = hasMore;
+          state.offset = state.messages.length;
+
+          renderMessageList();
+          appStatus.textContent = "";
+        } catch (err) {
+          appStatus.textContent = err.message;
+        }
+      }
+
+      function renderMessageList() {
+        const list = document.getElementById("msg-list");
+        list.replaceChildren();
+        const filtered = state.messages.filter((m) => {
+          if (state.unreadOnly && m.read) return false;
+          if (state.starredOnly && !m.starred) return false;
+          return true;
+        });
+
+        if (filtered.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "muted";
+          empty.style.padding = "16px";
+          empty.textContent = state.accounts.length === 0
+            ? t("plugin.external_mail.ui.no_accounts", "No external accounts connected yet.")
+            : t("plugin.external_mail.ui.no_messages", "No messages found.");
+          list.appendChild(empty);
+        } else {
+          filtered.forEach((m) => {
+            const acctId = m.account_id || state.selectedAccountId;
+            const isSelected = state.selectedMsg && state.selectedMsg.id === m.provider_native_id && state.selectedMsg.accountId === acctId;
+
+            const row = document.createElement("button");
+            row.type = "button";
+            row.className = "msg-row" + (!m.read ? " unread" : "") + (isSelected ? " active" : "");
+
+            const top = document.createElement("div");
+            top.className = "msg-top";
+            const sender = document.createElement("span");
+            sender.className = "msg-sender";
+            const fromFirst = Array.isArray(m.from) && m.from[0];
+            sender.textContent = fromFirst ? (fromFirst.name || fromFirst.email) : t("plugin.external_mail.ui.unknown_sender", "Unknown Sender");
+            const date = document.createElement("span");
+            date.className = "msg-date";
+            date.textContent = formatShortDate(m.date || m.internal_date);
+            top.appendChild(sender);
+            top.appendChild(date);
+
+            const subj = document.createElement("div");
+            subj.className = "msg-subject";
+            subj.textContent = (m.starred ? "★ " : "") + (m.subject || t("plugin.external_mail.ui.no_subject", "(No Subject)"));
+
+            const snip = document.createElement("div");
+            snip.className = "msg-snippet";
+            snip.textContent = m.snippet || "";
+
+            row.appendChild(top);
+            row.appendChild(subj);
+            row.appendChild(snip);
+            row.addEventListener("click", () => openMessage(acctId, m.provider_native_id));
+            list.appendChild(row);
+          });
+        }
+
+        const moreWrap = document.getElementById("msg-load-more-wrap");
+        if (state.hasMore) {
+          moreWrap.classList.remove("hidden");
+        } else {
+          moreWrap.classList.add("hidden");
+        }
+      }
+
+      function clearReader() {
+        document.getElementById("reader-empty").classList.remove("hidden");
+        document.getElementById("reader-content").classList.add("hidden");
+        document.getElementById("reader-pane").classList.remove("mobile-open");
+      }
+
+      async function openMessage(accountId, msgId) {
+        if (!accountId || !msgId) return;
+        const appStatus = document.getElementById("app-status");
+        appStatus.textContent = t("plugin.external_mail.ui.loading", "Loading...");
+        try {
+          const res = await rpc("GET", "/accounts/" + encodeURIComponent(accountId) + "/messages/" + encodeURIComponent(msgId));
+          const detail = res && res.message;
+          if (!detail) return;
+          state.selectedMsg = { accountId: accountId, id: msgId, detail: detail };
+          renderReader(accountId, detail);
+          renderMessageList();
+          appStatus.textContent = "";
+        } catch (err) {
+          appStatus.textContent = err.message;
+        }
+      }
+
+      function renderReader(accountId, detail) {
+        document.getElementById("reader-empty").classList.add("hidden");
+        document.getElementById("reader-content").classList.remove("hidden");
+        document.getElementById("reader-pane").classList.add("mobile-open");
+
+        document.getElementById("reader-subject").textContent = detail.subject || t("plugin.external_mail.ui.no_subject", "(No Subject)");
+        document.getElementById("reader-from").textContent = t("plugin.external_mail.ui.from_label", "From") + ": " + formatAddresses(detail.from);
+        document.getElementById("reader-to").textContent = t("plugin.external_mail.ui.to_label", "To") + ": " + formatAddresses(detail.to);
+
+        const ccEl = document.getElementById("reader-cc");
+        const ccText = formatAddresses(detail.cc);
+        if (ccText) {
+          ccEl.textContent = t("plugin.external_mail.ui.cc_label", "Cc") + ": " + ccText;
+          ccEl.classList.remove("hidden");
+        } else {
+          ccEl.classList.add("hidden");
+        }
+        document.getElementById("reader-date").textContent = t("plugin.external_mail.ui.date_label", "Date") + ": " + formatDate(detail.date || detail.internal_date);
+
+        document.getElementById("btn-toggle-read").textContent = detail.read
+          ? t("plugin.external_mail.ui.mark_unread", "Mark Unread")
+          : t("plugin.external_mail.ui.mark_read", "Mark Read");
+        document.getElementById("btn-toggle-star").textContent = detail.starred
+          ? t("plugin.external_mail.ui.unstar", "Unstar")
+          : t("plugin.external_mail.ui.star", "Star");
+
+        const attWrap = document.getElementById("reader-attachments");
+        attWrap.replaceChildren();
+        if (Array.isArray(detail.attachments) && detail.attachments.length > 0) {
+          attWrap.classList.remove("hidden");
+          const lbl = document.createElement("span");
+          lbl.className = "muted";
+          lbl.textContent = t("plugin.external_mail.ui.attachments", "Attachments") + ":";
+          attWrap.appendChild(lbl);
+          detail.attachments.forEach((att) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "chip";
+            btn.textContent = (att.filename || att.part_id) + " (" + Math.max(1, Math.round((att.size_bytes || 0) / 1024)) + " KB)";
+            btn.addEventListener("click", () => downloadAttachment(accountId, detail.provider_native_id, att.part_id, att.filename));
+            attWrap.appendChild(btn);
+          });
+        } else {
+          attWrap.classList.add("hidden");
+        }
+
+        const iframe = document.getElementById("reader-iframe");
+        const textEl = document.getElementById("reader-text");
+        if (detail.html_body) {
+          iframe.classList.remove("hidden");
+          textEl.classList.add("hidden");
+          iframe.srcdoc = "<!doctype html><html><head><meta charset=\"utf-8\"><style>body{font-family:system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.5;color:#111827;margin:16px;word-break:break-word;}img{max-width:100%;height:auto;}pre{white-space:pre-wrap;}</style></head><body>" + detail.html_body + "</body></html>";
+        } else {
+          iframe.classList.add("hidden");
+          iframe.srcdoc = "";
+          textEl.classList.remove("hidden");
+          textEl.textContent = detail.text_body || detail.snippet || "";
+        }
+      }
+
+      async function downloadAttachment(accountId, msgId, partId, filename) {
+        try {
+          const res = await rpc("GET", "/accounts/" + encodeURIComponent(accountId) + "/messages/" + encodeURIComponent(msgId) + "/attachments/" + encodeURIComponent(partId));
+          if (!res || !res.content_b64) return;
+          const bin = atob(res.content_b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const blob = new Blob([bytes], { type: res.content_type || "application/octet-stream" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = res.filename || filename || "attachment";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        } catch (err) {
+          document.getElementById("app-status").textContent = err.message;
+        }
+      }
+
+      function openComposeModal(prefill) {
+        const modal = document.getElementById("compose-modal");
+        const select = document.getElementById("compose-account");
+        select.replaceChildren();
+        state.accounts.forEach((a) => {
+          const opt = document.createElement("option");
+          opt.value = a.id;
+          opt.textContent = a.email || a.id;
+          select.appendChild(opt);
+        });
+        if (prefill && prefill.accountId) {
+          select.value = prefill.accountId;
+        } else if (state.selectedAccountId) {
+          select.value = state.selectedAccountId;
+        }
+        document.getElementById("compose-to").value = (prefill && prefill.to) || "";
+        document.getElementById("compose-cc").value = (prefill && prefill.cc) || "";
+        document.getElementById("compose-subject").value = (prefill && prefill.subject) || "";
+        document.getElementById("compose-body").value = (prefill && prefill.body) || "";
+        state.inReplyTo = (prefill && prefill.inReplyTo) || "";
+        setStatus("compose-status", "", false);
+        modal.classList.remove("hidden");
+      }
+
+      async function refreshAccountsAndData() {
+        await loadAccountsAndStatus();
+        if (isAppMode) {
+          renderSidebarNav();
+          if (state.selectedAccountId) {
+            await loadFolders(state.selectedAccountId);
+          }
+          await loadMessages(false);
+        }
+      }
+
+      function bindAppEvents() {
+        document.getElementById("btn-app-manage").addEventListener("click", () => {
+          document.getElementById("accounts-modal").classList.remove("hidden");
+          loadAccountsAndStatus().catch(() => {});
+        });
+        document.getElementById("btn-close-accounts-modal").addEventListener("click", () => {
+          document.getElementById("accounts-modal").classList.add("hidden");
+        });
+
+        document.getElementById("btn-app-compose").addEventListener("click", () => openComposeModal(null));
+        document.getElementById("btn-close-compose").addEventListener("click", () => {
+          document.getElementById("compose-modal").classList.add("hidden");
+        });
+        document.getElementById("btn-cancel-compose").addEventListener("click", () => {
+          document.getElementById("compose-modal").classList.add("hidden");
+        });
+
+        document.getElementById("btn-send-mail").addEventListener("click", async () => {
+          const acctId = document.getElementById("compose-account").value;
+          if (!acctId) return;
+          const splitAddrs = (v) => v.split(",").map((s) => s.trim()).filter(Boolean);
+          setStatus("compose-status", t("plugin.external_mail.ui.sending", "Sending..."), false);
+          try {
+            await rpc("POST", "/accounts/" + encodeURIComponent(acctId) + "/send", {
+              to: splitAddrs(document.getElementById("compose-to").value),
+              cc: splitAddrs(document.getElementById("compose-cc").value),
+              subject: document.getElementById("compose-subject").value,
+              text_body: document.getElementById("compose-body").value,
+              in_reply_to: state.inReplyTo || undefined
+            });
+            setStatus("compose-status", t("plugin.external_mail.ui.message_sent", "Message sent."), false);
+            document.getElementById("compose-modal").classList.add("hidden");
+          } catch (err) {
+            setStatus("compose-status", err.message, true);
+          }
+        });
+
+        document.getElementById("btn-app-sync-all").addEventListener("click", async () => {
+          const appStatus = document.getElementById("app-status");
+          appStatus.textContent = t("plugin.external_mail.ui.syncing", "Syncing...");
+          try {
+            for (const a of state.accounts) {
+              await rpc("POST", "/accounts/" + encodeURIComponent(a.id) + "/sync");
+            }
+            appStatus.textContent = t("plugin.external_mail.ui.sync_done", "Sync complete.");
+            bridge.notify("success", "plugin.external_mail.sync_complete").catch(() => {});
+            await loadMessages(false);
+          } catch (err) {
+            appStatus.textContent = err.message;
+          }
+        });
+
+        document.getElementById("btn-msg-refresh").addEventListener("click", () => loadMessages(false));
+        document.getElementById("msg-search").addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            state.searchQuery = e.target.value.trim();
+            loadMessages(false);
+          }
+        });
+        document.getElementById("msg-search").addEventListener("search", (e) => {
+          state.searchQuery = e.target.value.trim();
+          loadMessages(false);
+        });
+
+        document.getElementById("chip-unread").addEventListener("click", (e) => {
+          state.unreadOnly = !state.unreadOnly;
+          e.currentTarget.classList.toggle("active", state.unreadOnly);
+          loadMessages(false);
+        });
+        document.getElementById("chip-starred").addEventListener("click", (e) => {
+          state.starredOnly = !state.starredOnly;
+          e.currentTarget.classList.toggle("active", state.starredOnly);
+          loadMessages(false);
+        });
+        document.getElementById("btn-load-more").addEventListener("click", () => loadMessages(true));
+
+        document.getElementById("btn-reply").addEventListener("click", () => {
+          if (!state.selectedMsg) return;
+          const d = state.selectedMsg.detail;
+          const replyTo = (d.reply_to && d.reply_to.length > 0 ? d.reply_to : d.from) || [];
+          const subj = d.subject && !/^re:/i.test(d.subject) ? "Re: " + d.subject : (d.subject || "");
+          openComposeModal({
+            accountId: state.selectedMsg.accountId,
+            to: replyTo.map((a) => a.email).join(", "),
+            subject: subj,
+            inReplyTo: d.message_id || ""
+          });
+        });
+
+        document.getElementById("btn-toggle-read").addEventListener("click", async () => {
+          if (!state.selectedMsg) return;
+          const nextRead = !state.selectedMsg.detail.read;
+          await rpc("POST", "/accounts/" + encodeURIComponent(state.selectedMsg.accountId) + "/messages/read", {
+            ids: [state.selectedMsg.id],
+            read: nextRead
+          });
+          state.selectedMsg.detail.read = nextRead;
+          renderReader(state.selectedMsg.accountId, state.selectedMsg.detail);
+          await loadMessages(false);
+        });
+
+        document.getElementById("btn-toggle-star").addEventListener("click", async () => {
+          if (!state.selectedMsg) return;
+          const nextStar = !state.selectedMsg.detail.starred;
+          await rpc("POST", "/accounts/" + encodeURIComponent(state.selectedMsg.accountId) + "/messages/star", {
+            ids: [state.selectedMsg.id],
+            starred: nextStar
+          });
+          state.selectedMsg.detail.starred = nextStar;
+          renderReader(state.selectedMsg.accountId, state.selectedMsg.detail);
+          await loadMessages(false);
+        });
+
+        document.getElementById("btn-delete-msg").addEventListener("click", async () => {
+          if (!state.selectedMsg) return;
+          await rpc("POST", "/accounts/" + encodeURIComponent(state.selectedMsg.accountId) + "/messages/delete", {
+            ids: [state.selectedMsg.id]
+          });
+          state.selectedMsg = null;
+          clearReader();
+          await loadMessages(false);
+        });
+      }
 
       async function init() {
         const readyTimer = setTimeout(() => {
@@ -266,7 +1264,22 @@
         } finally {
           clearTimeout(readyTimer);
           document.documentElement.classList.add("urmail-ui-ready");
-          await loadAll();
+
+          if (isAppMode) {
+            document.body.classList.add("mode-app");
+            document.getElementById("app-root").classList.remove("hidden");
+            mountAccountManager(document.getElementById("accounts-modal-body"));
+            applyStaticI18n(document);
+            bindAppEvents();
+          } else {
+            document.body.classList.add("mode-settings");
+            const settingsRoot = document.getElementById("settings-root");
+            settingsRoot.classList.remove("hidden");
+            mountAccountManager(settingsRoot);
+            applyStaticI18n(document);
+          }
+
+          await refreshAccountsAndData();
           notifyResize();
         }
       }

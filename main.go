@@ -182,4 +182,46 @@ func onConfigChanged() (rc int32) {
 	return plugingo.OutputJSON(plugingo.StatusResponse{OK: true})
 }
 
+type lifecycleEventRequest struct {
+	Event     string `json:"event"`
+	PurgeData bool   `json:"purge_data,omitempty"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+//go:wasmexport on_activate
+func onActivate() (rc int32) {
+	defer func() {
+		if r := recover(); r != nil {
+			rc = plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: "internal panic"})
+		}
+	}()
+	var req lifecycleEventRequest
+	if err := plugingo.InputJSON(&req); err != nil {
+		return plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: err.Error()})
+	}
+	app, err := getPlugin()
+	if err != nil {
+		return plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: err.Error()})
+	}
+	return plugingo.OutputJSON(app.OnActivate(context.Background(), req.Timestamp))
+}
+
+//go:wasmexport on_deactivate
+func onDeactivate() (rc int32) {
+	defer func() {
+		if r := recover(); r != nil {
+			rc = plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: "internal panic"})
+		}
+	}()
+	var req lifecycleEventRequest
+	if err := plugingo.InputJSON(&req); err != nil {
+		return plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: err.Error()})
+	}
+	app, err := getPlugin()
+	if err != nil {
+		return plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: err.Error()})
+	}
+	return plugingo.OutputJSON(app.OnDeactivate(context.Background(), req.Timestamp))
+}
+
 func main() {}

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -34,10 +35,16 @@ func TestManifestValid(t *testing.T) {
 	}
 
 	var manifest struct {
-		ID        string `json:"id"`
-		Version   string `json:"version"`
-		Kind      string `json:"kind"`
-		Publisher string `json:"publisher"`
+		ID           string `json:"id"`
+		Version      string `json:"version"`
+		Kind         string `json:"kind"`
+		Publisher    string `json:"publisher"`
+		NavPlacement string `json:"nav_placement"`
+		HomeWidgets  []struct {
+			ID             string         `json:"id"`
+			DefaultEnabled bool           `json:"default_enabled"`
+			ConfigSchema   map[string]any `json:"config_schema"`
+		} `json:"home_widgets"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("parse manifest.json: %v", err)
@@ -46,14 +53,54 @@ func TestManifestValid(t *testing.T) {
 	if manifest.ID != "external-mail" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "external-mail")
 	}
-	if manifest.Version == "" {
-		t.Error("manifest.version must not be empty")
+	if manifest.Version != "2.0.0" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.0.0")
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
 	}
 	if manifest.Publisher != "urmail-official" {
 		t.Errorf("manifest.publisher = %q, want %q", manifest.Publisher, "urmail-official")
+	}
+	if manifest.NavPlacement != "rail" {
+		t.Errorf("manifest.nav_placement = %q, want %q", manifest.NavPlacement, "rail")
+	}
+	if len(manifest.HomeWidgets) == 0 {
+		t.Fatal("manifest.home_widgets must not be empty")
+	}
+	hw := manifest.HomeWidgets[0]
+	if hw.ID != "external_mail_status" {
+		t.Errorf("home_widgets[0].id = %q, want %q", hw.ID, "external_mail_status")
+	}
+	if !hw.DefaultEnabled {
+		t.Error("home_widgets[0].default_enabled must be true")
+	}
+	props, _ := hw.ConfigSchema["properties"].(map[string]any)
+	if _, ok := props["max_accounts"]; !ok {
+		t.Error("home_widgets[0].config_schema.properties missing max_accounts")
+	}
+	if _, ok := props["show_sync_button"]; !ok {
+		t.Error("home_widgets[0].config_schema.properties missing show_sync_button")
+	}
+}
+
+func TestUIUsesCoreHostedSDK(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("ui", "index.html"))
+	if err != nil {
+		t.Fatalf("read ui/index.html: %v", err)
+	}
+	html := string(raw)
+	if !strings.Contains(html, "/_plugin-sdk/plugin-ui-sdk.js") {
+		t.Error("ui/index.html must reference /_plugin-sdk/plugin-ui-sdk.js")
+	}
+	if !strings.Contains(html, "/_plugin-sdk/ui-base.css") {
+		t.Error("ui/index.html must reference /_plugin-sdk/ui-base.css")
+	}
+	if strings.Contains(html, `"./plugin-ui-sdk.js"`) || strings.Contains(html, `"plugin-ui-sdk.js"`) {
+		t.Error("ui/index.html must not reference local plugin-ui-sdk.js")
+	}
+	if _, err := os.Stat(filepath.Join("ui", "plugin-ui-sdk.js")); !os.IsNotExist(err) {
+		t.Error("ui/plugin-ui-sdk.js should be removed")
 	}
 }
 

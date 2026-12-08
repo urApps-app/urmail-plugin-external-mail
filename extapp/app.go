@@ -150,33 +150,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": acct.Redact()})
 
 	case method == http.MethodGet && path == "/widget":
-		accts, err := p.sync.ListAccounts(ctx, mailboxID)
-		if err != nil {
-			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		}
-		errCount := 0
-		for _, a := range accts {
-			if a.AuthStatus != "" && a.AuthStatus != AuthStatusOK {
-				errCount++
-			}
-		}
-		subtitle := "No accounts connected"
-		badge := "Idle"
-		if len(accts) > 0 {
-			if errCount > 0 {
-				subtitle = fmt.Sprintf("%d connected · %d need attention", len(accts), errCount)
-				badge = "Attention"
-			} else {
-				subtitle = fmt.Sprintf("%d connected · Synced", len(accts))
-				badge = "Connected"
-			}
-		}
-		return jsonMarshalResponse(http.StatusOK, map[string]any{
-			"value":        fmt.Sprintf("%d", len(accts)),
-			"subtitle":     subtitle,
-			"badge":        badge,
-			"action_route": "/workspace/settings?tab=plugin:external-mail",
-		})
+		return p.handleWidget(ctx, mailboxID, cfg, query)
 
 	case method == http.MethodGet && path == "/accounts":
 		accts, err := p.sync.ListAccounts(ctx, mailboxID)
@@ -788,4 +762,97 @@ func decodeReqJSON(bodyB64 string, dst any) error {
 		return nil
 	}
 	return json.Unmarshal(raw, dst)
+}
+
+type widgetConfig struct {
+	MaxAccounts    *int  `json:"max_accounts,omitempty"`
+	ShowSyncButton *bool `json:"show_sync_button,omitempty"`
+}
+
+func parseWidgetConfig(raw string) widgetConfig {
+	var wc widgetConfig
+	if trimmed := strings.TrimSpace(raw); trimmed != "" {
+		_ = json.Unmarshal([]byte(trimmed), &wc)
+	}
+	return wc
+}
+
+func (p *WASMPlugin) handleWidget(ctx context.Context, mailboxID int64, cfg PluginConfig, query url.Values) plugingo.HTTPResponse {
+	accts, err := p.sync.ListAccounts(ctx, mailboxID)
+	if err != nil {
+		return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+	}
+
+	wc := parseWidgetConfig(query.Get("config"))
+	maxAccounts := cfg.EffectiveMaxAccountsPerMailbox()
+	if wc.MaxAccounts != nil && *wc.MaxAccounts > 0 {
+		maxAccounts = *wc.MaxAccounts
+	}
+	showSyncButton := true
+	if wc.ShowSyncButton != nil {
+		showSyncButton = *wc.ShowSyncButton
+	}
+
+	visible := len(accts) > 0 || cfg.IsUserBindingAllowed()
+	shown := accts
+	if len(shown) > maxAccounts {
+		shown = shown[:maxAccounts]
+	}
+
+	errCount := 0
+	for _, a := range shown {
+		if a.AuthStatus != "" && a.AuthStatus != AuthStatusOK {
+			errCount++
+		}
+	}
+
+	subtitle := "No accounts connected"
+	badge := "Idle"
+	if len(accts) > 0 {
+		if errCount > 0 {
+			subtitle = fmt.Sprintf("%d connected · %d need attention", len(accts), errCount)
+			badge = "Attention"
+		} else if len(accts) > len(shown) {
+			subtitle = fmt.Sprintf("%d of %d shown · Synced", len(shown), len(accts))
+			badge = "Connected"
+		} else {
+			subtitle = fmt.Sprintf("%d connected · Synced", len(accts))
+			badge = "Connected"
+		}
+	}
+
+	payload := map[string]any{
+		"visible":  visible,
+		"value":    fmt.Sprintf("%d", len(accts)),
+		"subtitle": subtitle,
+		"badge":    badge,
+	}
+	if showSyncButton {
+		if len(accts) > 0 {
+			payload["action_route"] = "/workspace/apps/external-mail"
+			payload["action_label"] = "Open External Mail"
+		} else {
+			payload["action_route"] = "/workspace/settings?tab=plugin:external-mail"
+			payload["action_label"] = "Connect Account"
+		}
+	}
+	return jsonMarshalResponse(http.StatusOK, payload)
+}
+
+// OnActivate handles the optional on_activate WASM lifecycle hook.
+func (p *WASMPlugin) OnActivate(ctx context.Context, timestamp int64) plugingo.StatusResponse {
+	if timestamp <= 0 {
+		timestamp = p.platform.NowUnix()
+	}
+	p.platform.Log("info", "external-mail plugin activated", map[string]any{"timestamp": timestamp})
+	return plugingo.StatusResponse{OK: true}
+}
+
+// OnDeactivate handles the optional on_deactivate WASM lifecycle hook.
+func (p *WASMPlugin) OnDeactivate(ctx context.Context, timestamp int64) plugingo.StatusResponse {
+	if timestamp <= 0 {
+		timestamp = p.platform.NowUnix()
+	}
+	p.platform.Log("info", "external-mail plugin deactivated", map[string]any{"timestamp": timestamp})
+	return plugingo.StatusResponse{OK: true}
 }
