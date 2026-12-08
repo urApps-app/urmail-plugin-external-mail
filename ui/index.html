@@ -4,6 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title data-i18n="plugin.external_mail.slot.app_title">External Mail Accounts</title>
+  <link rel="stylesheet" href="/_plugin-sdk/ui-base.css" />
+  <style>html:not(.urmail-ui-ready) body{opacity:0}body{transition:opacity 120ms ease-out}</style>
   <style>
     :root {
       color-scheme: light dark;
@@ -253,12 +255,17 @@
       });
 
       async function init() {
+        const readyTimer = setTimeout(() => {
+          document.documentElement.classList.add("urmail-ui-ready");
+        }, 350);
         try {
           await Promise.all([
             bridge.syncThemeTokens(),
             bridge.loadTranslations()
           ]);
         } finally {
+          clearTimeout(readyTimer);
+          document.documentElement.classList.add("urmail-ui-ready");
           await loadAll();
           notifyResize();
         }
