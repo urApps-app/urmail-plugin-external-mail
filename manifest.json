@@ -3,8 +3,8 @@
   "kind": "plugin",
   "id": "external-mail",
   "name": "External Mail Sync",
-  "version": "2.1.1",
-  "nav_placement": "rail",
+  "version": "2.2.0",
+  "nav_placement": "settings_only",
   "publisher": "urmail-official",
   "description": "Connect and synchronize external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.",
   "i18n": {
@@ -65,16 +65,6 @@
   "hooks": [],
   "ui_slots": [
     {
-      "id": "external_mail_app",
-      "slot": "workspace.app@1",
-      "kind": "iframe_panel",
-      "label_key": "plugin.external_mail.slot.app",
-      "title_key": "plugin.external_mail.slot.app_title",
-      "icon": "mail-plus",
-      "path": "ui/index.html?slot=app",
-      "sandbox": ["allow-scripts", "allow-downloads"]
-    },
-    {
       "id": "external_mail_settings_nav",
       "slot": "workspace.settings.nav@1",
       "kind": "iframe_panel",
@@ -92,7 +82,7 @@
       "keywords": ["external", "mail", "sync", "imap", "gmail"],
       "icon": "mail-plus",
       "action": "navigate",
-      "route": "/workspace/apps/external-mail"
+      "route": "/workspace/mail?folder=__unified_inbox__"
     },
     {
       "id": "manage_external_accounts",

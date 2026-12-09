@@ -53,8 +53,8 @@ func TestManifestValid(t *testing.T) {
 	if manifest.ID != "external-mail" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "external-mail")
 	}
-	if manifest.Version != "2.1.1" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.1.1")
+	if manifest.Version != "2.2.0" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.2.0")
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
@@ -62,8 +62,8 @@ func TestManifestValid(t *testing.T) {
 	if manifest.Publisher != "urmail-official" {
 		t.Errorf("manifest.publisher = %q, want %q", manifest.Publisher, "urmail-official")
 	}
-	if manifest.NavPlacement != "rail" {
-		t.Errorf("manifest.nav_placement = %q, want %q", manifest.NavPlacement, "rail")
+	if manifest.NavPlacement != "settings_only" {
+		t.Errorf("manifest.nav_placement = %q, want %q", manifest.NavPlacement, "settings_only")
 	}
 	if len(manifest.HomeWidgets) == 0 {
 		t.Fatal("manifest.home_widgets must not be empty")
