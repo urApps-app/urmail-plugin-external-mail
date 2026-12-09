@@ -35,26 +35,44 @@ func TestManifestValid(t *testing.T) {
 	}
 
 	var manifest struct {
-		ID           string `json:"id"`
-		Version      string `json:"version"`
-		Kind         string `json:"kind"`
-		Publisher    string `json:"publisher"`
-		NavPlacement string `json:"nav_placement"`
-		HomeWidgets  []struct {
-			ID             string         `json:"id"`
-			DefaultEnabled bool           `json:"default_enabled"`
-			ConfigSchema   map[string]any `json:"config_schema"`
-		} `json:"home_widgets"`
+		SchemaVersion int    `json:"schema_version"`
+		ID            string `json:"id"`
+		Version       string `json:"version"`
+		Kind          string `json:"kind"`
+		Publisher     string `json:"publisher"`
+		NavPlacement  string `json:"nav_placement"`
+		Compatibility struct {
+			HostABI       string `json:"host_abi"`
+			HostAPI       string `json:"host_api"`
+			CoreSDK       string `json:"core_sdk"`
+			UrmailVersion string `json:"urmail_version"`
+			TestedUpTo    string `json:"tested_up_to"`
+		} `json:"compatibility"`
+		Frontend struct {
+			Entry       string   `json:"entry"`
+			Stylesheets []string `json:"stylesheets"`
+			RenderMode  string   `json:"render_mode"`
+		} `json:"frontend"`
+		I18n struct {
+			Textdomain string `json:"textdomain"`
+			LocalesDir string `json:"locales_dir"`
+		} `json:"i18n"`
+		UISlots        []any `json:"ui_slots"`
+		CommandActions []any `json:"command_actions"`
+		HomeWidgets    []any `json:"home_widgets"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("parse manifest.json: %v", err)
 	}
 
+	if manifest.SchemaVersion != 4 {
+		t.Errorf("manifest.schema_version = %d, want 4", manifest.SchemaVersion)
+	}
 	if manifest.ID != "external-mail" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "external-mail")
 	}
-	if manifest.Version != "2.2.1" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.2.1")
+	if manifest.Version != "3.0.0" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.0")
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
@@ -62,45 +80,39 @@ func TestManifestValid(t *testing.T) {
 	if manifest.Publisher != "urmail-official" {
 		t.Errorf("manifest.publisher = %q, want %q", manifest.Publisher, "urmail-official")
 	}
-	if manifest.NavPlacement != "settings_only" {
-		t.Errorf("manifest.nav_placement = %q, want %q", manifest.NavPlacement, "settings_only")
+	if manifest.Compatibility.CoreSDK != "^2.0.0" {
+		t.Errorf("compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^2.0.0")
 	}
-	if len(manifest.HomeWidgets) == 0 {
-		t.Fatal("manifest.home_widgets must not be empty")
+	if manifest.Compatibility.TestedUpTo != "1.2.0" {
+		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "1.2.0")
 	}
-	hw := manifest.HomeWidgets[0]
-	if hw.ID != "external_mail_status" {
-		t.Errorf("home_widgets[0].id = %q, want %q", hw.ID, "external_mail_status")
+	if manifest.Frontend.RenderMode != "esm" || manifest.Frontend.Entry != "dist/index.mjs" {
+		t.Errorf("frontend = %+v, want render_mode=esm entry=dist/index.mjs", manifest.Frontend)
 	}
-	if !hw.DefaultEnabled {
-		t.Error("home_widgets[0].default_enabled must be true")
+	if manifest.I18n.Textdomain != "plugin:external-mail" || manifest.I18n.LocalesDir != "i18n" {
+		t.Errorf("i18n = %+v, want textdomain=plugin:external-mail locales_dir=i18n", manifest.I18n)
 	}
-	props, _ := hw.ConfigSchema["properties"].(map[string]any)
-	if _, ok := props["max_accounts"]; !ok {
-		t.Error("home_widgets[0].config_schema.properties missing max_accounts")
-	}
-	if _, ok := props["show_sync_button"]; !ok {
-		t.Error("home_widgets[0].config_schema.properties missing show_sync_button")
+	if manifest.NavPlacement != "" || len(manifest.UISlots) > 0 || len(manifest.CommandActions) > 0 || len(manifest.HomeWidgets) > 0 {
+		t.Errorf("deprecated v3 fields must be removed in manifest v4")
 	}
 }
 
-func TestUIUsesCoreHostedSDK(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("ui", "index.html"))
+func TestFrontendESMOutput(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("dist", "index.mjs"))
 	if err != nil {
-		t.Fatalf("read ui/index.html: %v", err)
+		t.Fatalf("read dist/index.mjs: %v", err)
 	}
-	html := string(raw)
-	if !strings.Contains(html, "/_plugin-sdk/plugin-ui-sdk.js") {
-		t.Error("ui/index.html must reference /_plugin-sdk/plugin-ui-sdk.js")
-	}
-	if !strings.Contains(html, "/_plugin-sdk/ui-base.css") {
-		t.Error("ui/index.html must reference /_plugin-sdk/ui-base.css")
-	}
-	if strings.Contains(html, `"./plugin-ui-sdk.js"`) || strings.Contains(html, `"plugin-ui-sdk.js"`) {
-		t.Error("ui/index.html must not reference local plugin-ui-sdk.js")
-	}
-	if _, err := os.Stat(filepath.Join("ui", "plugin-ui-sdk.js")); !os.IsNotExist(err) {
-		t.Error("ui/plugin-ui-sdk.js should be removed")
+	bundle := string(raw)
+	for _, required := range []string{
+		"@urmail/ui",
+		"mail.accounts.tree",
+		"mail.messages.query",
+		"mail.message.actions",
+		"workspace.settings.tabs",
+	} {
+		if !strings.Contains(bundle, required) {
+			t.Errorf("dist/index.mjs missing expected symbol/hook %q", required)
+		}
 	}
 }
 

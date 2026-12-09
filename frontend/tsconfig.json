@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "typeRoots": ["../../../urmail/web/node_modules/@types"],
+    "paths": {
+      "react": ["../../../urmail/web/node_modules/@types/react/index.d.ts"],
+      "react/*": ["../../../urmail/web/node_modules/@types/react/*"],
+      "@urmail/sdk": ["../../../urmail/web/packages/sdk/index.ts"],
+      "@urmail/hooks": ["../../../urmail/web/packages/hooks/index.ts"],
+      "@urmail/ui": ["../../../urmail/web/packages/ui/index.ts"],
+      "@urmail/i18n": ["../../../urmail/web/packages/i18n/index.ts"],
+      "@/*": ["../../../urmail/web/src/*"]
+    }
+  },
+  "include": ["src/**/*"]
+}

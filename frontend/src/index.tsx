@@ -1,0 +1,658 @@
+import React, { useCallback, useEffect, useState } from "react";
+import type { UrMailPluginContext } from "@urmail/sdk";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@urmail/ui";
+
+const PLUGIN_ID = "external-mail";
+const RPC_BASE = `/api/v1/mailbox/plugins/${PLUGIN_ID}/rpc`;
+
+export interface ExternalAccount {
+  id: string;
+  provider: string;
+  email: string;
+  enabled: boolean;
+  auth_status: string;
+  last_sync_unix?: number;
+  last_error?: string;
+}
+
+export interface ExternalStatusResponse {
+  enabled: boolean;
+  supports_unified_inbox: boolean;
+  allow_user_binding: boolean;
+  max_accounts_per_mailbox: number;
+  oauth_providers?: {
+    gmail?: boolean;
+    msgraph?: boolean;
+  };
+}
+
+export interface FolderTreeItem {
+  name: string;
+  name_enc: string;
+  delimiter: string;
+  unseen?: number;
+  total?: number;
+  special_use?: string;
+  source?: string;
+  account_id?: string;
+  provider?: string;
+  auth_status?: string;
+}
+
+export interface MessageQueryPayload {
+  limit?: number;
+  cursor?: number;
+  pageToken?: string;
+  conversations?: boolean;
+  sort?: string;
+  order?: string;
+  q?: string;
+  thread?: boolean;
+  source?: string;
+  unified_inbox?: boolean;
+  external_account_id?: string;
+  external_folder?: string;
+  rpc_path?: string;
+  [key: string]: unknown;
+}
+
+export interface CompositeMessageRef {
+  accountId: string;
+  folder: string;
+  nativeId: string;
+}
+
+export function makeExternalFolderEnc(accountId: string, folder = "INBOX"): string {
+  return `external:${encodeURIComponent(accountId)}:${encodeURIComponent(folder)}`;
+}
+
+export function parseExternalFolderEnc(folderEnc: string): { accountId: string; folder: string } | null {
+  if (!folderEnc || !folderEnc.startsWith("external:")) {
+    return null;
+  }
+  const rest = folderEnc.slice("external:".length);
+  const sep = rest.indexOf(":");
+  if (sep === -1) {
+    return { accountId: decodeURIComponent(rest), folder: "INBOX" };
+  }
+  return {
+    accountId: decodeURIComponent(rest.slice(0, sep)),
+    folder: decodeURIComponent(rest.slice(sep + 1)) || "INBOX",
+  };
+}
+
+export function makeCompositeMessageId(accountId: string, folder: string, nativeId: string): string {
+  return `ext:${encodeURIComponent(accountId)}:${encodeURIComponent(folder)}:${nativeId}`;
+}
+
+export function parseCompositeMessageId(compositeId: string): CompositeMessageRef | null {
+  if (!compositeId || !compositeId.startsWith("ext:")) {
+    return null;
+  }
+  const parts = compositeId.split(":");
+  if (parts.length < 4) {
+    return null;
+  }
+  return {
+    accountId: decodeURIComponent(parts[1]),
+    folder: decodeURIComponent(parts[2]),
+    nativeId: parts.slice(3).join(":"),
+  };
+}
+
+function getActiveLocale(): string {
+  if (typeof document !== "undefined" && document.documentElement?.lang) {
+    return document.documentElement.lang;
+  }
+  if (typeof navigator !== "undefined" && navigator.language) {
+    return navigator.language;
+  }
+  return "en";
+}
+
+function ExternalMailMessageActions({
+  ctx,
+  folder,
+  message,
+}: {
+  ctx: UrMailPluginContext;
+  folder: string;
+  message: Record<string, unknown>;
+}) {
+  const [busy, setBusy] = useState(false);
+
+  const parsedFolder = parseExternalFolderEnc(folder);
+  const compositeRef =
+    typeof message.id === "string" ? parseCompositeMessageId(message.id) : null;
+
+  const accountId =
+    (message.linked_account_id != null ? String(message.linked_account_id) : "") ||
+    compositeRef?.accountId ||
+    parsedFolder?.accountId ||
+    "";
+  const nativeId =
+    (typeof message.provider_native_id === "string" ? message.provider_native_id : "") ||
+    compositeRef?.nativeId ||
+    (message.uid != null ? String(message.uid) : "");
+
+  if (!accountId || !nativeId) {
+    return null;
+  }
+
+  const isRead = Boolean(message.read ?? message.seen);
+  const isStarred = Boolean(message.starred ?? message.flagged);
+
+  const runAction = async (path: string, body: Record<string, unknown>) => {
+    setBusy(true);
+    try {
+      await ctx.api.post(`${RPC_BASE}/accounts/${encodeURIComponent(accountId)}${path}`, body);
+      ctx.hooks.doAction("mail.messages.refresh", { folder, accountId, nativeId });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReply = () => {
+    const subject = typeof message.subject === "string" ? message.subject : "";
+    const replySubject = subject.toLowerCase().startsWith("re:") ? subject : `Re: ${subject}`;
+    ctx.hooks.doAction("mail.compose.open", {
+      mode: "reply",
+      source: "external-mail",
+      externalAccountId: accountId,
+      nativeId,
+      subject: replySubject,
+      inReplyTo: typeof message.message_id === "string" ? message.message_id : undefined,
+    });
+  };
+
+  return (
+    <div className="flex items-center gap-1" data-testid="external-mail-message-actions">
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={busy}
+        onClick={() => void runAction("/messages/read", { ids: [nativeId], read: !isRead })}
+      >
+        {isRead
+          ? ctx.i18n.t("plugin.external_mail.ui.mark_unread", "Mark Unread")
+          : ctx.i18n.t("plugin.external_mail.ui.mark_read", "Mark Read")}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={busy}
+        onClick={() => void runAction("/messages/star", { ids: [nativeId], starred: !isStarred })}
+      >
+        {isStarred
+          ? ctx.i18n.t("plugin.external_mail.ui.unstar", "Unstar")
+          : ctx.i18n.t("plugin.external_mail.ui.star", "Star")}
+      </Button>
+      <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={handleReply}>
+        {ctx.i18n.t("plugin.external_mail.ui.reply", "Reply")}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={busy}
+        onClick={() => void runAction("/messages/delete", { ids: [nativeId] })}
+      >
+        {ctx.i18n.t("plugin.external_mail.ui.delete_message", "Delete")}
+      </Button>
+    </div>
+  );
+}
+
+function ExternalMailSettingsPanel({
+  ctx,
+  onAccountsChanged,
+}: {
+  ctx: UrMailPluginContext;
+  onAccountsChanged: (accounts: ExternalAccount[]) => void;
+}) {
+  const [accounts, setAccounts] = useState<ExternalAccount[]>([]);
+  const [status, setStatus] = useState<ExternalStatusResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [listMessage, setListMessage] = useState("");
+  const [listError, setListError] = useState(false);
+
+  const [email, setEmail] = useState("");
+  const [imapHost, setImapHost] = useState("");
+  const [imapPort, setImapPort] = useState("993");
+  const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState("465");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [formMessage, setFormMessage] = useState("");
+  const [formError, setFormError] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [statusRes, acctsRes] = await Promise.all([
+        ctx.api.get<ExternalStatusResponse>(`${RPC_BASE}/status`),
+        ctx.api.get<{ accounts?: ExternalAccount[] }>(`${RPC_BASE}/accounts`),
+      ]);
+      const list = acctsRes?.accounts ?? [];
+      setStatus(statusRes);
+      setAccounts(list);
+      onAccountsChanged(list);
+    } catch (err) {
+      setListError(true);
+      setListMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [ctx, onAccountsChanged]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const buildImapPayload = () => ({
+    provider: "generic_imap_smtp",
+    email: email.trim(),
+    imap_host: imapHost.trim(),
+    imap_port: Number(imapPort) || 993,
+    imap_tls_mode: "tls",
+    smtp_host: smtpHost.trim(),
+    smtp_port: Number(smtpPort) || 465,
+    smtp_tls_mode: "tls",
+    username: username.trim(),
+    password,
+  });
+
+  const handleStartOAuth = async (provider: "gmail" | "msgraph") => {
+    setListError(false);
+    setListMessage(ctx.i18n.t("plugin.external_mail.ui.starting_oauth", "Starting OAuth flow..."));
+    try {
+      const res = await ctx.api.post<{ auth_url?: string }>(`${RPC_BASE}/oauth/start`, { provider });
+      if (!res?.auth_url) {
+        setListError(true);
+        setListMessage(
+          ctx.i18n.t("plugin.external_mail.ui.oauth_url_unavailable", "OAuth authorization URL unavailable."),
+        );
+        return;
+      }
+      window.open(res.auth_url, "_blank", "noopener,noreferrer");
+      setListMessage("");
+    } catch (err) {
+      setListError(true);
+      setListMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSyncAccount = async (accountId: string) => {
+    setListError(false);
+    setListMessage(ctx.i18n.t("plugin.external_mail.ui.syncing", "Syncing..."));
+    try {
+      await ctx.api.post(`${RPC_BASE}/accounts/${encodeURIComponent(accountId)}/sync`, {});
+      setListMessage(ctx.i18n.t("plugin.external_mail.ui.sync_done", "Sync complete."));
+      await loadData();
+    } catch (err) {
+      setListError(true);
+      setListMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRemoveAccount = async (accountId: string) => {
+    setListError(false);
+    try {
+      await ctx.api.request(`${RPC_BASE}/accounts/${encodeURIComponent(accountId)}`, {
+        method: "DELETE",
+      });
+      await loadData();
+    } catch (err) {
+      setListError(true);
+      setListMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setBusy(true);
+    setFormError(false);
+    setFormMessage(ctx.i18n.t("plugin.external_mail.ui.testing_connection", "Testing connection..."));
+    try {
+      await ctx.api.post(`${RPC_BASE}/accounts/test`, buildImapPayload());
+      setFormMessage(ctx.i18n.t("plugin.external_mail.ui.connection_succeeded", "Connection succeeded."));
+    } catch (err) {
+      setFormError(true);
+      setFormMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setFormError(false);
+    setFormMessage(ctx.i18n.t("plugin.external_mail.ui.adding_account", "Adding account..."));
+    try {
+      await ctx.api.post(`${RPC_BASE}/accounts`, buildImapPayload());
+      setPassword("");
+      setFormMessage(ctx.i18n.t("plugin.external_mail.ui.account_added_status", "Account added."));
+      await loadData();
+    } catch (err) {
+      setFormError(true);
+      setFormMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4" data-testid="external-mail-settings-panel">
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between gap-2">
+          <CardTitle className="text-base">
+            {ctx.i18n.t("plugin.external_mail.ui.connected_accounts", "Connected External Accounts")}
+          </CardTitle>
+          <div className="flex items-center gap-2">
+            {status?.oauth_providers?.gmail && (
+              <Button type="button" size="sm" onClick={() => void handleStartOAuth("gmail")}>
+                {ctx.i18n.t("plugin.external_mail.ui.connect_gmail", "Connect Gmail")}
+              </Button>
+            )}
+            {status?.oauth_providers?.msgraph && (
+              <Button type="button" size="sm" onClick={() => void handleStartOAuth("msgraph")}>
+                {ctx.i18n.t("plugin.external_mail.ui.connect_msgraph", "Connect Outlook / M365")}
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {loading ? (
+            <p className="text-xs text-[var(--um-ink-secondary)]">
+              {ctx.i18n.t("plugin.external_mail.ui.loading", "Loading...")}
+            </p>
+          ) : accounts.length === 0 ? (
+            <p className="text-xs text-[var(--um-ink-secondary)]">
+              {ctx.i18n.t("plugin.external_mail.ui.no_accounts", "No external accounts connected yet.")}
+            </p>
+          ) : (
+            accounts.map((acct) => (
+              <div
+                key={acct.id}
+                className="flex items-center justify-between gap-3 rounded-md border border-[var(--um-border)] p-3"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium">{acct.email || acct.id}</div>
+                  <div className="flex items-center gap-2 text-xs text-[var(--um-ink-secondary)]">
+                    <span>{acct.provider}</span>
+                    <Badge variant={acct.auth_status === "ok" ? "secondary" : "destructive"}>
+                      {acct.auth_status === "ok"
+                        ? ctx.i18n.t("plugin.external_mail.status.ok", "Connected")
+                        : acct.auth_status === "reauth_required"
+                          ? ctx.i18n.t("plugin.external_mail.status.reauth_required", "Re-authentication required")
+                          : ctx.i18n.t("plugin.external_mail.status.error", "Sync error")}
+                    </Badge>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleSyncAccount(acct.id)}
+                  >
+                    {ctx.i18n.t("plugin.external_mail.ui.sync", "Sync")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => void handleRemoveAccount(acct.id)}
+                  >
+                    {ctx.i18n.t("plugin.external_mail.ui.remove", "Remove")}
+                  </Button>
+                </div>
+              </div>
+            ))
+          )}
+          {listMessage && (
+            <p className={`text-xs ${listError ? "text-destructive" : "text-[var(--um-ink-secondary)]"}`}>
+              {listMessage}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      {status?.allow_user_binding !== false && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">
+              {ctx.i18n.t("plugin.external_mail.ui.add_imap_account", "Add IMAP / SMTP Account")}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <form className="space-y-3" onSubmit={(e) => void handleAddAccount(e)}>
+              <div>
+                <label className="mb-1 block text-xs font-medium">
+                  {ctx.i18n.t("plugin.external_mail.ui.email_address", "Email Address")}
+                </label>
+                <Input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={ctx.i18n.t("plugin.external_mail.ui.email_placeholder", "user@example.com")}
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-medium">
+                    {ctx.i18n.t("plugin.external_mail.ui.imap_host", "IMAP Host")}
+                  </label>
+                  <Input value={imapHost} onChange={(e) => setImapHost(e.target.value)} required />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">
+                    {ctx.i18n.t("plugin.external_mail.ui.imap_port", "IMAP Port")}
+                  </label>
+                  <Input
+                    type="number"
+                    value={imapPort}
+                    onChange={(e) => setImapPort(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-medium">
+                    {ctx.i18n.t("plugin.external_mail.ui.smtp_host", "SMTP Host")}
+                  </label>
+                  <Input value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} required />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">
+                    {ctx.i18n.t("plugin.external_mail.ui.smtp_port", "SMTP Port")}
+                  </label>
+                  <Input
+                    type="number"
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPort(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium">
+                    {ctx.i18n.t("plugin.external_mail.ui.username", "Username")}
+                  </label>
+                  <Input value={username} onChange={(e) => setUsername(e.target.value)} required />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">
+                    {ctx.i18n.t("plugin.external_mail.ui.password", "Password / App Password")}
+                  </label>
+                  <Input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <Button type="button" variant="outline" disabled={busy} onClick={() => void handleTestConnection()}>
+                  {ctx.i18n.t("plugin.external_mail.ui.test_connection", "Test Connection")}
+                </Button>
+                <Button type="submit" disabled={busy}>
+                  {ctx.i18n.t("plugin.external_mail.ui.add_account", "Add Account")}
+                </Button>
+              </div>
+              {formMessage && (
+                <p className={`text-xs ${formError ? "text-destructive" : "text-[var(--um-ink-secondary)]"}`}>
+                  {formMessage}
+                </p>
+              )}
+            </form>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+export function activate(ctx: UrMailPluginContext): () => void {
+  let cachedAccounts: ExternalAccount[] = [];
+
+  const locale = getActiveLocale();
+  void ctx.i18n.load(locale).catch(() => {});
+
+  const refreshAccounts = async () => {
+    try {
+      const res = await ctx.api.get<{ accounts?: ExternalAccount[] }>(`${RPC_BASE}/accounts`);
+      cachedAccounts = res?.accounts ?? [];
+      ctx.hooks.doAction("mail.accounts.changed", { source: PLUGIN_ID, accounts: cachedAccounts });
+    } catch {
+      // Keep existing cache on transient network errors.
+    }
+  };
+  void refreshAccounts();
+
+  ctx.hooks.addFilter<FolderTreeItem[]>(
+    "mail.accounts.tree",
+    (folders) => {
+      if (!Array.isArray(folders)) {
+        return folders;
+      }
+      if (cachedAccounts.length === 0) {
+        return folders;
+      }
+      const next = [...folders];
+      if (!next.some((f) => f.name_enc === "__unified_inbox__")) {
+        next.push({
+          name: ctx.i18n.t("plugin.external_mail.ui.unified_inbox", "Unified Inbox"),
+          name_enc: "__unified_inbox__",
+          delimiter: "/",
+          source: PLUGIN_ID,
+        });
+      }
+      for (const acct of cachedAccounts) {
+        const enc = makeExternalFolderEnc(acct.id, "INBOX");
+        if (!next.some((f) => f.name_enc === enc)) {
+          next.push({
+            name: acct.email || acct.id,
+            name_enc: enc,
+            delimiter: "/",
+            source: PLUGIN_ID,
+            account_id: acct.id,
+            provider: acct.provider,
+            auth_status: acct.auth_status,
+          });
+        }
+      }
+      return next;
+    },
+    20,
+  );
+
+  ctx.hooks.addFilter<MessageQueryPayload>(
+    "mail.messages.query",
+    (query, rawContext) => {
+      const context = (rawContext ?? {}) as { activeFolder?: string };
+      const activeFolder = context.activeFolder ?? "";
+      if (activeFolder === "__unified_inbox__") {
+        return {
+          ...query,
+          source: PLUGIN_ID,
+          unified_inbox: true,
+          rpc_path: `${RPC_BASE}/unified-inbox`,
+        };
+      }
+      const parsed = parseExternalFolderEnc(activeFolder);
+      if (parsed) {
+        return {
+          ...query,
+          source: PLUGIN_ID,
+          unified_inbox: false,
+          external_account_id: parsed.accountId,
+          external_folder: parsed.folder,
+          rpc_path: `${RPC_BASE}/accounts/${encodeURIComponent(parsed.accountId)}/messages`,
+        };
+      }
+      return query;
+    },
+    20,
+  );
+
+  ctx.hooks.addFilter<React.ReactNode[]>(
+    "mail.message.actions",
+    (actions, rawContext) => {
+      const context = (rawContext ?? {}) as {
+        folder?: string;
+        message?: Record<string, unknown>;
+      };
+      const folder = context.folder ?? "";
+      const message = context.message;
+      if (!message) {
+        return actions;
+      }
+      const isExternal =
+        folder === "__unified_inbox__" ||
+        folder.startsWith("external:") ||
+        message.source === PLUGIN_ID ||
+        message.linked_account_id != null;
+      if (!isExternal) {
+        return actions;
+      }
+      return [
+        ...actions,
+        <ExternalMailMessageActions
+          key="external-mail-actions"
+          ctx={ctx}
+          folder={folder}
+          message={message}
+        />,
+      ];
+    },
+    20,
+  );
+
+  ctx.regions.register("workspace.settings.tabs", {
+    id: "external-mail-accounts",
+    priority: 20,
+    render: () => (
+      <ExternalMailSettingsPanel
+        ctx={ctx}
+        onAccountsChanged={(accts) => {
+          cachedAccounts = accts;
+        }}
+      />
+    ),
+  });
+
+  return () => {
+    ctx.hooks.removeAll();
+    ctx.regions.removeAll();
+  };
+}
+
+export default activate;
