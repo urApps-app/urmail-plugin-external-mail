@@ -16,8 +16,9 @@
     }
 
     body.mode-settings {
-      padding: 16px;
+      padding: 0;
       height: auto;
+      background: transparent;
     }
 
     body.mode-app {
@@ -52,23 +53,25 @@
 
     /* Settings mode layout */
     .card {
-      margin-bottom: 12px;
-      padding: 14px;
-      border: 1px solid var(--vellum-border);
-      background: var(--vellum-surface);
-      border-radius: var(--vellum-radius);
+      margin-bottom: 16px;
+      padding: 20px;
+      border: 1px solid var(--border, var(--vellum-border));
+      background: var(--card, var(--vellum-surface));
+      color: var(--card-foreground, var(--vellum-fg));
+      border-radius: var(--vellum-radius-lg, var(--radius, 10px));
     }
-    .card h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
-    .grid-2 { display: grid; grid-template-columns: 1fr 120px; gap: 8px; }
+    .card:last-child { margin-bottom: 0; }
+    .card h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 120px; gap: 10px; }
     .acct-item {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 8px;
-      padding: 10px;
-      border: 1px solid var(--vellum-border);
-      border-radius: var(--vellum-radius);
-      background: var(--vellum-bg);
+      padding: 10px 12px;
+      border: 1px solid var(--border, var(--vellum-border));
+      border-radius: var(--vellum-radius-md, var(--radius, 8px));
+      background: var(--background, var(--vellum-bg));
       margin-bottom: 8px;
     }
 
