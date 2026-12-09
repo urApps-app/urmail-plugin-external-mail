@@ -73,11 +73,29 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		msApp, msErr := p.oauth.GetApp(ctx, ProviderMSGraph, cfg)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{
 			"enabled":                  true,
+			"supports_unified_inbox":   true,
 			"allow_user_binding":       cfg.IsUserBindingAllowed(),
 			"max_accounts_per_mailbox": cfg.EffectiveMaxAccountsPerMailbox(),
 			"oauth_providers": map[string]bool{
 				"gmail":   gmailErr == nil && gmailApp != nil && gmailApp.Enabled,
 				"msgraph": msErr == nil && msApp != nil && msApp.Enabled,
+			},
+			"ui_labels": map[string]string{
+				"unified_inbox":       "plugin.external_mail.ui.unified_inbox",
+				"accounts":            "plugin.external_mail.ui.accounts",
+				"manage_accounts":     "plugin.external_mail.ui.manage_accounts",
+				"connect_account":     "plugin.external_mail.ui.connect_account",
+				"sync":                "plugin.external_mail.ui.sync",
+				"categories":          "plugin.external_mail.ui.categories",
+				"all_accounts":        "plugin.external_mail.ui.all_accounts",
+				"switch_account":      "plugin.external_mail.ui.switch_account",
+				"select_message":      "plugin.external_mail.ui.select_message",
+				"no_messages":         "plugin.external_mail.ui.no_messages",
+				"category_personal":   "plugin.external_mail.ui.category_personal",
+				"category_social":     "plugin.external_mail.ui.category_social",
+				"category_promotions": "plugin.external_mail.ui.category_promotions",
+				"category_updates":    "plugin.external_mail.ui.category_updates",
+				"category_forums":     "plugin.external_mail.ui.category_forums",
 			},
 		})
 

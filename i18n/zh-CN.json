@@ -142,5 +142,14 @@
   "plugin.external_mail.ui.from_label": "发件人",
   "plugin.external_mail.ui.to_label": "收件人",
   "plugin.external_mail.ui.cc_label": "抄送",
-  "plugin.external_mail.ui.date_label": "日期"
+  "plugin.external_mail.ui.date_label": "日期",
+  "plugin.external_mail.ui.connect_account": "绑定外部邮箱",
+  "plugin.external_mail.ui.categories": "智能分类",
+  "plugin.external_mail.ui.all_accounts": "全部外部账号",
+  "plugin.external_mail.ui.switch_account": "切换邮箱账号",
+  "plugin.external_mail.ui.category_personal": "个人",
+  "plugin.external_mail.ui.category_social": "社交",
+  "plugin.external_mail.ui.category_promotions": "推广",
+  "plugin.external_mail.ui.category_updates": "动态",
+  "plugin.external_mail.ui.category_forums": "论坛"
 }

@@ -142,5 +142,14 @@
   "plugin.external_mail.ui.from_label": "From",
   "plugin.external_mail.ui.to_label": "To",
   "plugin.external_mail.ui.cc_label": "Cc",
-  "plugin.external_mail.ui.date_label": "Date"
+  "plugin.external_mail.ui.date_label": "Date",
+  "plugin.external_mail.ui.connect_account": "Connect External Mail",
+  "plugin.external_mail.ui.categories": "Categories",
+  "plugin.external_mail.ui.all_accounts": "All External Accounts",
+  "plugin.external_mail.ui.switch_account": "Switch Mail Account",
+  "plugin.external_mail.ui.category_personal": "Personal",
+  "plugin.external_mail.ui.category_social": "Social",
+  "plugin.external_mail.ui.category_promotions": "Promotions",
+  "plugin.external_mail.ui.category_updates": "Updates",
+  "plugin.external_mail.ui.category_forums": "Forums"
 }
