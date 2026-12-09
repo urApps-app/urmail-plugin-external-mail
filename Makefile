@@ -1,5 +1,5 @@
 URMAILCTL ?= ../../urmail/bin/urmailctl
-ESBUILD ?= ../../urmail/web/node_modules/.bin/esbuild
+ESBUILD ?= $(shell if [ -x ../../urmail/web/node_modules/.bin/esbuild ]; then echo ../../urmail/web/node_modules/.bin/esbuild; else echo npx --yes esbuild; fi)
 SIGNING_KEY ?= $(HOME)/.urmail/official-signing.key
 STAGE_DIR := dist/stage
 

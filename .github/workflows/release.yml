@@ -21,11 +21,16 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build WASM and ESM
+        run: make build
+
       - name: Run tests
         run: go test -v ./...
-
-      - name: Build WASM
-        run: make build
 
       - name: Build urmailctl
         run: |
