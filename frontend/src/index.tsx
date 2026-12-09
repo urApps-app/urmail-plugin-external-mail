@@ -39,6 +39,15 @@ export interface FolderTreeItem {
   auth_status?: string;
 }
 
+export interface MailboxListResponse {
+  messages: Record<string, unknown>[];
+  total: number;
+  limit: number;
+  offset: number;
+  truncated?: boolean;
+  next_page_token?: string;
+}
+
 export interface MessageQueryPayload {
   limit?: number;
   cursor?: number;
@@ -603,6 +612,102 @@ export function activate(ctx: UrMailPluginContext): () => void {
     20,
   );
 
+  ctx.hooks.addFilterAsync<MailboxListResponse | null>(
+    "mail.messages.fetcher",
+    async (current, rawArgs) => {
+      if (current != null) {
+        return current;
+      }
+      const args = (rawArgs ?? {}) as {
+        activeFolder?: string;
+        activeQuery?: string;
+        pageParam?: number | string;
+        signal?: AbortSignal;
+      };
+      const activeFolder = args.activeFolder ?? "";
+      const limit = 50;
+
+      if (activeFolder === "__unified_inbox__") {
+        const offset =
+          typeof args.pageParam === "number" && args.pageParam > 0
+            ? args.pageParam
+            : typeof args.pageParam === "string" && /^\d+$/.test(args.pageParam)
+              ? Number(args.pageParam)
+              : 0;
+        const params = new URLSearchParams({
+          limit: String(limit),
+          offset: String(offset),
+        });
+        if (args.activeQuery) {
+          params.set("q", args.activeQuery);
+        }
+        const res = await ctx.api.request<{
+          messages?: Record<string, unknown>[];
+          total?: number;
+          has_more?: boolean;
+        }>(`${RPC_BASE}/unified-inbox?${params.toString()}`, {
+          method: "GET",
+          signal: args.signal,
+        });
+        const messages = Array.isArray(res?.messages) ? res.messages : [];
+        const total = typeof res?.total === "number" ? res.total : messages.length;
+        const hasMore = Boolean(res?.has_more);
+        return {
+          messages,
+          total,
+          limit,
+          offset,
+          truncated: hasMore,
+          next_page_token: hasMore ? String(offset + messages.length) : undefined,
+        };
+      }
+
+      const parsed = parseExternalFolderEnc(activeFolder);
+      if (!parsed) {
+        return current;
+      }
+
+      const offset =
+        typeof args.pageParam === "number" && args.pageParam > 0 ? args.pageParam : 0;
+      const params = new URLSearchParams({
+        folder: parsed.folder,
+        limit: String(limit),
+      });
+      if (args.activeQuery) {
+        params.set("q", args.activeQuery);
+      }
+      if (typeof args.pageParam === "string" && args.pageParam.length > 0) {
+        params.set("cursor", args.pageParam);
+      } else if (offset > 0) {
+        params.set("offset", String(offset));
+      }
+
+      const res = await ctx.api.request<{
+        messages?: Record<string, unknown>[];
+        total?: number;
+        next_cursor?: string;
+      }>(
+        `${RPC_BASE}/accounts/${encodeURIComponent(parsed.accountId)}/messages?${params.toString()}`,
+        {
+          method: "GET",
+          signal: args.signal,
+        },
+      );
+      const messages = Array.isArray(res?.messages) ? res.messages : [];
+      const total = typeof res?.total === "number" ? res.total : messages.length;
+      const nextCursor = typeof res?.next_cursor === "string" ? res.next_cursor : "";
+      return {
+        messages,
+        total,
+        limit,
+        offset,
+        truncated: Boolean(nextCursor),
+        next_page_token: nextCursor || undefined,
+      };
+    },
+    20,
+  );
+
   ctx.hooks.addFilter<React.ReactNode[]>(
     "mail.message.actions",
     (actions, rawContext) => {
@@ -646,6 +751,22 @@ export function activate(ctx: UrMailPluginContext): () => void {
           cachedAccounts = accts;
         }}
       />
+    ),
+  });
+
+  ctx.regions.register("workspace.app.external-mail", {
+    id: "external-mail-app",
+    priority: 20,
+    render: () => (
+      <div className="mx-auto max-w-4xl p-6">
+        <ExternalMailSettingsPanel
+          ctx={ctx}
+          onAccountsChanged={(accts) => {
+            cachedAccounts = accts;
+            ctx.hooks.doAction("mail.accounts.changed", { source: PLUGIN_ID, accounts: accts });
+          }}
+        />
+      </div>
     ),
   });
 

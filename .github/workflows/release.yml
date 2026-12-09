@@ -26,6 +26,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install esbuild if missing
+        run: node -e "require.resolve('esbuild')" 2>/dev/null || npm install --no-save --no-package-lock esbuild
+
       - name: Build WASM and ESM
         run: make build
 
