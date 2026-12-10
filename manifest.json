@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "external-mail",
   "name": "External Mail Sync",
-  "version": "3.0.8",
+  "version": "3.1.0",
   "publisher": "urmail-official",
   "description": "Connect and synchronize external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.",
   "i18n": {
@@ -16,11 +16,11 @@
     "host_api": "^1.0.0",
     "core_sdk": "^2.0.0",
     "urmail_version": ">=1.0.0 <2.0.0",
-    "tested_up_to": "1.2.0"
+    "tested_up_to": "1.2.0",
+    "ui_contract": 1
   },
   "frontend": {
     "entry": "dist/index.mjs",
-    "stylesheets": [],
     "render_mode": "esm"
   },
   "wasm": {
@@ -35,10 +35,6 @@
     "net:http@1",
     "net:imap_smtp@1"
   ],
-  "scopes": [],
-  "delegated_scopes": [],
-  "events": [],
-  "routes": [],
   "allowed_hosts": [
     "*"
   ],
@@ -55,7 +51,6 @@
       "kind": "primary"
     }
   ],
-  "hooks": [],
   "config_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "External Mail Sync Configuration",
@@ -107,7 +102,7 @@
       "sync_interval_seconds": {
         "type": "integer",
         "title": "Sync Interval (seconds)",
-        "description": "Interval between automatic background sync runs.",
+        "description": "Minimum time between automatic syncs of the same account. The scheduler ticks every 5 minutes, so values below 300 behave as 300.",
         "default": 300
       },
       "sync_window_days": {

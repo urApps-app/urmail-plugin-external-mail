@@ -24,6 +24,7 @@ const (
 	defaultMSAuthURL      = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
 	defaultMSTokenURL     = "https://login.microsoftonline.com/common/oauth2/v2.0/token" //nolint:gosec // public OAuth2 endpoint
 
+	kvOAuthUsedStatePrefix = "oauth:state_used:"
 	kvOAuthSecretKey       = "secret:oauth:state_secret"
 	legacyOAuthSecretKey   = "oauth:state_secret"
 	kvOAuthAppPrefix       = "secret:oauth:app:"
@@ -188,6 +189,9 @@ func (m *BYOOAuthManager) GetApp(ctx context.Context, provider string, cfg Plugi
 }
 
 func (m *BYOOAuthManager) StartAuth(ctx context.Context, mailboxID int64, cfg PluginConfig, req OAuthStartRequest) (*OAuthStartResult, error) {
+	if len(req.RedirectURI) > maxCursorLen || tooLongOrControl(req.LoginHint, maxEmailLen) {
+		return nil, errors.New("invalid oauth start request")
+	}
 	prov := normalizeOAuthProvider(req.Provider)
 	app, err := m.GetApp(ctx, prov, cfg)
 	if err != nil || !app.Enabled {
@@ -199,6 +203,9 @@ func (m *BYOOAuthManager) StartAuth(ctx context.Context, mailboxID int64, cfg Pl
 	}
 	if err := validateOAuthRedirectURI(redirectURI); err != nil {
 		return nil, err
+	}
+	if !validOAuthRedirectMatch(app.RedirectURI, redirectURI) {
+		return nil, errors.New("redirect_uri does not match the configured oauth app")
 	}
 
 	now := m.platform.NowUnix()
@@ -248,6 +255,9 @@ func (m *BYOOAuthManager) StartAuth(ctx context.Context, mailboxID int64, cfg Pl
 }
 
 func (m *BYOOAuthManager) VerifyState(ctx context.Context, mailboxID int64, stateStr string) (*oauthStatePayload, error) {
+	if len(stateStr) > maxCursorLen {
+		return nil, errors.New("invalid oauth state format")
+	}
 	parts := strings.SplitN(stateStr, ".", 2)
 	if len(parts) != 2 {
 		return nil, errors.New("invalid oauth state format")
@@ -279,10 +289,40 @@ func (m *BYOOAuthManager) VerifyState(ctx context.Context, mailboxID int64, stat
 	if m.platform.NowUnix() > payload.ExpiresAt {
 		return nil, errors.New("oauth state expired")
 	}
+	if strings.TrimSpace(payload.Nonce) == "" || len(payload.Nonce) > 64 {
+		return nil, errors.New("oauth state missing nonce")
+	}
+	// Single-use claim. Host KV has no compare-and-delete, so we:
+	// 1) refuse when the key is already present or the read fails,
+	// 2) write a unique claim token,
+	// 3) re-read and require our claim to still be there.
+	// Concurrent losers observe a foreign claim and reject. A residual
+	// TOCTOU window remains between the first Get and Put; without an
+	// atomic CAS on the host this is best-effort single-use.
+	usedKey := kvOAuthUsedStatePrefix + payload.Nonce
+	if existing, used, err := m.platform.KVGet(ctx, usedKey); err != nil {
+		return nil, errors.New("oauth state store unavailable")
+	} else if used || len(existing) > 0 {
+		return nil, errors.New("oauth state already used")
+	}
+	claim := m.platform.RandomBytes(16)
+	if len(claim) == 0 {
+		return nil, errors.New("oauth state claim failed")
+	}
+	if err := m.platform.KVPut(ctx, usedKey, claim, defaultStateTTL+60); err != nil {
+		return nil, errors.New("oauth state store unavailable")
+	}
+	got, ok, err := m.platform.KVGet(ctx, usedKey)
+	if err != nil || !ok || !hmac.Equal(got, claim) {
+		return nil, errors.New("oauth state already used")
+	}
 	return &payload, nil
 }
 
 func (m *BYOOAuthManager) ExchangeCode(ctx context.Context, cfg PluginConfig, st *oauthStatePayload, code string) (*oauthTokenResponse, error) {
+	if code == "" || len(code) > maxTokenLen {
+		return nil, errors.New("invalid authorization code")
+	}
 	app, err := m.GetApp(ctx, st.Provider, cfg)
 	if err != nil || !app.Enabled {
 		return nil, errors.New("oauth app not configured or disabled")
@@ -342,7 +382,7 @@ func (m *BYOOAuthManager) postTokenForm(ctx context.Context, tokenURL string, fo
 	var tok oauthTokenResponse
 	_ = json.Unmarshal(raw, &tok)
 	if resp.Status < 200 || resp.Status >= 300 || tok.Error != "" {
-		return nil, fmt.Errorf("oauth token exchange failed (%d): %s %s", resp.Status, tok.Error, tok.ErrorDesc)
+		return nil, fmt.Errorf("oauth token exchange failed (%d): %s", resp.Status, safeErrText(tok.Error+" "+tok.ErrorDesc))
 	}
 	return &tok, nil
 }

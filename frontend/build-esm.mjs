@@ -22,6 +22,8 @@ function loadEsbuild() {
   return require("esbuild");
 }
 
+// Only the public runtime surface of UI contract 1 that this plugin uses.
+// Keep this list minimal: an import of anything else fails the build.
 const RUNTIME_EXPORTS = {
   react: [
     "Children",
@@ -62,93 +64,7 @@ const RUNTIME_EXPORTS = {
     "useTransition",
     "version",
   ],
-  "react-dom": [
-    "createPortal",
-    "flushSync",
-    "preconnect",
-    "prefetchDNS",
-    "preinit",
-    "preinitModule",
-    "preload",
-    "preloadModule",
-    "requestFormReset",
-    "useFormState",
-    "useFormStatus",
-    "version",
-  ],
   "react/jsx-runtime": ["Fragment", "jsx", "jsxs", "jsxDEV"],
-  "@urmail/hooks": [
-    "HookRegistry",
-    "defaultHookRegistry",
-    "HookRegistryProvider",
-    "useFilteredValue",
-    "useHookRegistry",
-  ],
-  "@urmail/i18n": [
-    "FALLBACK_LOCALE",
-    "I18nProvider",
-    "LOCALE_STORAGE_KEY",
-    "useI18nLocale",
-    "adaptCatalogue",
-    "clearTextdomainCache",
-    "getCachedTextdomain",
-    "loadTextdomain",
-    "resolveTextdomainUrl",
-    "useExtensionTranslation",
-  ],
-  "@urmail/sdk/apps": [
-    "MailAppDataProvider",
-    "useMailboxes",
-    "useMessageList",
-    "useActiveMessage",
-    "useComposeDraft",
-    "CalendarAppDataProvider",
-    "useCalendars",
-    "useCalendarEvents",
-    "ContactsAppDataProvider",
-    "useAddressBooks",
-    "useContactDetail",
-    "TasksAppDataProvider",
-    "useTaskLists",
-    "useActiveTask",
-    "NotesAppDataProvider",
-    "useNotesList",
-    "useNoteEditor",
-  ],
-  "@urmail/sdk": [
-    "createPluginContext",
-    "createThemeContext",
-    "RegionRegistry",
-    "defaultRegionRegistry",
-    "registerRegionItem",
-    "getActiveTheme",
-    "resolveTemplate",
-    "setActiveTheme",
-    "subscribeActiveTheme",
-    "isWorkspaceRoute",
-    "loadWorkspaceExtensions",
-    "getUrmailRuntime",
-    "initRuntimeBridge",
-    "registerExtensionDeactivator",
-    "unloadExtension",
-    "MailAppDataProvider",
-    "useMailboxes",
-    "useMessageList",
-    "useActiveMessage",
-    "useComposeDraft",
-    "CalendarAppDataProvider",
-    "useCalendars",
-    "useCalendarEvents",
-    "ContactsAppDataProvider",
-    "useAddressBooks",
-    "useContactDetail",
-    "TasksAppDataProvider",
-    "useTaskLists",
-    "useActiveTask",
-    "NotesAppDataProvider",
-    "useNotesList",
-    "useNoteEditor",
-  ],
   "@urmail/ui": [
     "Badge",
     "badgeVariants",
@@ -231,7 +147,7 @@ const RUNTIME_EXPORTS = {
 };
 
 function urmailRuntimeExternalsPlugin() {
-  const filter = /^(react|react-dom|react\/jsx-runtime|@urmail\/sdk|@urmail\/sdk\/apps|@urmail\/hooks|@urmail\/ui|@urmail\/i18n)$/;
+  const filter = /^(react|react\/jsx-runtime|@urmail\/ui)$/;
   const namespace = "urmail-runtime-externals";
 
   return {

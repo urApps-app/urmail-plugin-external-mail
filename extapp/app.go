@@ -58,7 +58,24 @@ func (p *WASMPlugin) loadConfig(ctx context.Context) PluginConfig {
 }
 
 // HandleHTTP dispatches incoming /_internal/call/external-mail HTTP requests.
-func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) plugingo.HTTPResponse {
+// It never panics: unexpected failures become a generic 500.
+func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) (resp plugingo.HTTPResponse) {
+	defer func() {
+		if r := recover(); r != nil {
+			p.platform.Log("error", "external mail http handler panic", map[string]any{"panic_type": fmt.Sprintf("%T", r)})
+			resp = jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": "internal error"})
+		}
+	}()
+	if len(req.BodyB64) > maxRequestBodyB64 {
+		return jsonMarshalResponse(http.StatusRequestEntityTooLarge, map[string]any{"error": "request body too large"})
+	}
+	if len(req.Path) > maxRequestPath || len(req.Query) > maxRequestQuery {
+		return jsonMarshalResponse(http.StatusRequestURITooLong, map[string]any{"error": "request target too long"})
+	}
+	return p.handleHTTP(ctx, req)
+}
+
+func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) plugingo.HTTPResponse {
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
 	path := normalizeExternalRoutePath(req.Path)
 	query, _ := url.ParseQuery(req.Query)
@@ -119,11 +136,11 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 	case method == http.MethodPost && path == "/oauth/start":
 		var body OAuthStartRequest
 		if err := decodeReqJSON(req.BodyB64, &body); err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
 		}
 		res, err := p.oauth.StartAuth(ctx, mailboxID, cfg, body)
 		if err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
 		}
 		return jsonMarshalResponse(http.StatusOK, res)
 
@@ -133,15 +150,18 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		}
 		var body OAuthCallbackRequest
 		if err := decodeReqJSON(req.BodyB64, &body); err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
+		}
+		if body.State == "" || body.Code == "" || len(body.State) > maxCursorLen || len(body.Code) > maxTokenLen {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": "invalid oauth callback"})
 		}
 		st, err := p.oauth.VerifyState(ctx, mailboxID, body.State)
 		if err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
 		}
 		tok, err := p.oauth.ExchangeCode(ctx, cfg, st, body.Code)
 		if err != nil {
-			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
 		acct := LinkedAccount{
 			MailboxID:        mailboxID,
@@ -162,7 +182,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 			}
 		}
 		if err := p.sync.SaveAccount(ctx, &acct); err != nil {
-			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
 		}
 		_, _ = p.sync.SyncAccount(ctx, cfg, &acct)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": acct.Redact()})
@@ -173,7 +193,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 	case method == http.MethodGet && path == "/accounts":
 		accts, err := p.sync.ListAccounts(ctx, mailboxID)
 		if err != nil {
-			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
 		}
 		redacted := make([]RedactedLinkedAccount, 0, len(accts))
 		for _, a := range accts {
@@ -187,7 +207,10 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		}
 		var acct LinkedAccount
 		if err := decodeReqJSON(req.BodyB64, &acct); err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
+		}
+		if msg := validateLinkedAccountInput(acct); msg != "" {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": msg})
 		}
 		acct.ID = ""
 		acct.MailboxID = mailboxID
@@ -201,20 +224,28 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		acct.Enabled = true
 		acct.AuthStatus = AuthStatusOK
 		if err := p.sync.SaveAccount(ctx, &acct); err != nil {
-			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
 		}
 		return jsonMarshalResponse(http.StatusCreated, map[string]any{"account": acct.Redact()})
 
 	case method == http.MethodPost && path == "/accounts/test":
 		var acct LinkedAccount
 		if err := decodeReqJSON(req.BodyB64, &acct); err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
+		}
+		if msg := validateLinkedAccountInput(acct); msg != "" {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": msg})
 		}
 		return p.handleTestAccount(ctx, acct)
 
 	case method == http.MethodGet && path == "/unified-inbox":
 		limit, _ := strconv.Atoi(query.Get("limit"))
 		offset, _ := strconv.Atoi(query.Get("offset"))
+		limit, offset = clampPaging(limit, offset)
+		if !validFolderParam(query.Get("folder")) || len(query.Get("q")) > maxSearchQueryLen ||
+			(query.Get("account_id") != "" && !validAccountID(strings.TrimSpace(query.Get("account_id")))) {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": "invalid query parameter"})
+		}
 		res, err := p.sync.UnifiedInbox(ctx, mailboxID, UnifiedInboxQuery{
 			AccountID:   strings.TrimSpace(query.Get("account_id")),
 			Folder:      query.Get("folder"),
@@ -225,7 +256,7 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 			Offset:      offset,
 		})
 		if err != nil {
-			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
 		}
 		return jsonMarshalResponse(http.StatusOK, res)
 	}
@@ -260,6 +291,9 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	if acctID == "" {
 		return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": "account id required"})
 	}
+	if !validAccountID(acctID) {
+		return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": "account not found"})
+	}
 	acct, err := p.sync.GetAccount(ctx, acctID)
 	if err != nil || acct.MailboxID != mailboxID {
 		return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": "account not found"})
@@ -268,7 +302,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 
 	if len(parts) == 1 && method == http.MethodDelete {
 		if err := p.sync.DeleteAccount(ctx, mailboxID, acctID); err != nil {
-			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
 	}
@@ -276,11 +310,14 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	if len(parts) == 1 && method == http.MethodPatch {
 		var patch PatchAccountRequest
 		if err := decodeReqJSON(bodyB64, &patch); err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
+		}
+		if msg := validatePatchInput(patch); msg != "" {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": msg})
 		}
 		applyAccountPatch(acct, patch)
 		if err := p.sync.SaveAccount(ctx, acct); err != nil {
-			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": acct.Redact()})
 	}
@@ -294,7 +331,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	case method == http.MethodPost && sub == "sync":
 		count, err := p.sync.SyncAccount(ctx, cfg, acct)
 		if err != nil {
-			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true, "synced": count})
 
@@ -307,7 +344,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		}
 		folders, err := p.listAccountFolders(ctx, acct)
 		if err != nil {
-			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
 		p.sync.PutCachedFolders(ctx, acct.MailboxID, acct.ID, folders)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"folders": folders})
@@ -319,6 +356,10 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		limit, _ := strconv.Atoi(query.Get("limit"))
 		offset, _ := strconv.Atoi(query.Get("offset"))
 		refresh := query.Get("refresh") == "1"
+		if !validFolderParam(folder) || len(q) > maxSearchQueryLen || len(cursor) > maxCursorLen {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": "invalid query parameter"})
+		}
+		limit, offset = clampPaging(limit, offset)
 		if limit <= 0 {
 			limit = 50
 		}
@@ -382,7 +423,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		}
 		msgs, nextCursor, total, err := p.listAccountMessages(ctx, acct, folder, q, cursor, limit, offset)
 		if err != nil {
-			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
 		if q == "" && cursor == "" {
 			cacheFolder := folder
@@ -399,12 +440,15 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 
 	case method == http.MethodGet && sub == "messages" && len(parts) == 3:
 		msgID, _ := url.PathUnescape(parts[2])
+		if msgID == "" || tooLongOrControl(msgID, maxMessageIDLen) {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": "invalid message id"})
+		}
 		if cached, ok := p.sync.GetCachedBody(ctx, acct.MailboxID, acct.ID, msgID); ok {
 			return jsonMarshalResponse(http.StatusOK, map[string]any{"message": cached, "cached": true})
 		}
 		detail, err := p.getAccountMessage(ctx, cfg, acct, msgID)
 		if err != nil {
-			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
 		p.sync.PutCachedBody(ctx, cfg, acct.MailboxID, acct.ID, msgID, detail)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"message": detail, "cached": false})
@@ -412,15 +456,18 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	case method == http.MethodGet && sub == "messages" && len(parts) == 5 && parts[3] == "attachments":
 		msgID, _ := url.PathUnescape(parts[2])
 		partID, _ := url.PathUnescape(parts[4])
+		if msgID == "" || tooLongOrControl(msgID, maxMessageIDLen) || partID == "" || tooLongOrControl(partID, maxMessageIDLen) {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": "invalid message or attachment id"})
+		}
 		att, err := p.getAccountAttachment(ctx, cfg, acct, msgID, partID)
 		if err != nil {
 			switch {
 			case errors.Is(err, errAttachmentNotFound):
-				return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": err.Error(), "message_key": "plugin.external_mail.error.attachment_not_found"})
+				return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": safeErr(err), "message_key": "plugin.external_mail.error.attachment_not_found"})
 			case errors.Is(err, errAttachmentTooLarge):
-				return jsonMarshalResponse(http.StatusRequestEntityTooLarge, map[string]any{"error": err.Error(), "message_key": "plugin.external_mail.error.attachment_too_large"})
+				return jsonMarshalResponse(http.StatusRequestEntityTooLarge, map[string]any{"error": safeErr(err), "message_key": "plugin.external_mail.error.attachment_too_large"})
 			default:
-				return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+				return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 			}
 		}
 		return jsonMarshalResponse(http.StatusOK, att)
@@ -431,10 +478,13 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 			Read bool     `json:"read"`
 		}
 		if err := decodeReqJSON(bodyB64, &body); err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
+		}
+		if msg := validateIDList(body.IDs); msg != "" {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": msg})
 		}
 		if err := p.markAccountRead(ctx, acct, body.IDs, body.Read); err != nil {
-			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
 		p.sync.UpdateLocalReadState(ctx, acct.MailboxID, acct.ID, body.IDs, body.Read)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
@@ -445,10 +495,13 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 			Starred bool     `json:"starred"`
 		}
 		if err := decodeReqJSON(bodyB64, &body); err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
+		}
+		if msg := validateIDList(body.IDs); msg != "" {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": msg})
 		}
 		if err := p.markAccountStarred(ctx, acct, body.IDs, body.Starred); err != nil {
-			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
 		p.sync.UpdateLocalStarredState(ctx, acct.MailboxID, acct.ID, body.IDs, body.Starred)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
@@ -458,10 +511,13 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 			IDs []string `json:"ids"`
 		}
 		if err := decodeReqJSON(bodyB64, &body); err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
+		}
+		if msg := validateIDList(body.IDs); msg != "" {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": msg})
 		}
 		if err := p.deleteAccountMessages(ctx, acct, body.IDs); err != nil {
-			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
 		p.sync.DeleteLocalIndexedMessages(ctx, acct.MailboxID, acct.ID, body.IDs)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
@@ -469,10 +525,13 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	case method == http.MethodPost && sub == "send":
 		var body SendMessageRequest
 		if err := decodeReqJSON(bodyB64, &body); err != nil {
-			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
+		}
+		if msg := validateSendRequest(body); msg != "" {
+			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": msg})
 		}
 		if err := p.sendAccountMessage(ctx, acct, body); err != nil {
-			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
 	}
@@ -614,7 +673,13 @@ func (p *WASMPlugin) sendAccountMessage(ctx context.Context, acct *LinkedAccount
 }
 
 // OnTick executes scheduled periodic sync ticks.
-func (p *WASMPlugin) OnTick(ctx context.Context, req plugingo.TickRequest) plugingo.TickResponse {
+func (p *WASMPlugin) OnTick(ctx context.Context, req plugingo.TickRequest) (resp plugingo.TickResponse) {
+	defer func() {
+		if r := recover(); r != nil {
+			p.platform.Log("error", "external mail tick panic", map[string]any{"panic_type": fmt.Sprintf("%T", r)})
+			resp = plugingo.TickResponse{OK: false, Error: "internal panic"}
+		}
+	}()
 	if req.TickName == "sync_external_mail" {
 		cfg := p.loadConfig(ctx)
 		synced, failed, skipped := p.sync.RunTickSync(ctx, cfg)
@@ -628,9 +693,16 @@ func (p *WASMPlugin) OnTick(ctx context.Context, req plugingo.TickRequest) plugi
 }
 
 // OnAction executes admin-triggered plugin actions.
-func (p *WASMPlugin) OnAction(ctx context.Context, req plugingo.ActionRequest) plugingo.ActionResponse {
+func (p *WASMPlugin) OnAction(ctx context.Context, req plugingo.ActionRequest) (resp plugingo.ActionResponse) {
+	defer func() {
+		if r := recover(); r != nil {
+			p.platform.Log("error", "external mail action panic", map[string]any{"panic_type": fmt.Sprintf("%T", r)})
+			resp = plugingo.ActionResponse{OK: false, Error: "internal panic"}
+		}
+	}()
 	if req.ActionID == "sync_now" {
 		cfg := p.loadConfig(ctx)
+		cfg.SyncIntervalSeconds = 0 // manual run: never throttled
 		synced, failed, skipped := p.sync.RunTickSync(ctx, cfg)
 		data, _ := json.Marshal(map[string]any{"synced": synced, "failed": failed, "skipped": skipped})
 		return plugingo.ActionResponse{
@@ -639,7 +711,7 @@ func (p *WASMPlugin) OnAction(ctx context.Context, req plugingo.ActionRequest) p
 			Data:       data,
 		}
 	}
-	return plugingo.ActionResponse{OK: false, Error: "unknown action: " + req.ActionID}
+	return plugingo.ActionResponse{OK: false, Error: "unknown action"}
 }
 
 func (p *WASMPlugin) checkBindingQuota(ctx context.Context, mailboxID int64, cfg PluginConfig) *plugingo.HTTPResponse {
@@ -652,7 +724,7 @@ func (p *WASMPlugin) checkBindingQuota(ctx context.Context, mailboxID int64, cfg
 	}
 	existing, err := p.sync.ListAccounts(ctx, mailboxID)
 	if err != nil {
-		r := jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		r := jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
 		return &r
 	}
 	if len(existing) >= cfg.EffectiveMaxAccountsPerMailbox() {
@@ -675,7 +747,7 @@ func (p *WASMPlugin) handleTestAccount(ctx context.Context, acct LinkedAccount) 
 			"ok":           false,
 			"folder_count": 0,
 			"latency_ms":   time.Since(start).Milliseconds(),
-			"error":        err.Error(),
+			"error":        safeErr(err),
 		})
 	}
 	if !pingResp.OK {
@@ -683,7 +755,7 @@ func (p *WASMPlugin) handleTestAccount(ctx context.Context, acct LinkedAccount) 
 			"ok":           false,
 			"folder_count": 0,
 			"latency_ms":   time.Since(start).Milliseconds(),
-			"error":        pingResp.Error,
+			"error":        safeErrText(pingResp.Error),
 		})
 	}
 	folders, err := ic.ListFolders(ctx)
@@ -693,7 +765,7 @@ func (p *WASMPlugin) handleTestAccount(ctx context.Context, acct LinkedAccount) 
 			"ok":           false,
 			"folder_count": 0,
 			"latency_ms":   latency,
-			"error":        err.Error(),
+			"error":        safeErr(err),
 		})
 	}
 	return jsonMarshalResponse(http.StatusOK, map[string]any{
@@ -764,7 +836,13 @@ func parseBoolQuery(v string) bool {
 func parseMailboxIDHeader(headers map[string]string) int64 {
 	for k, v := range headers {
 		if strings.EqualFold(k, "X-Urmail-Mailbox-ID") {
-			id, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if len(v) > 20 {
+				return 0
+			}
+			id, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if err != nil || id < 0 {
+				return 0
+			}
 			return id
 		}
 	}
@@ -772,14 +850,20 @@ func parseMailboxIDHeader(headers map[string]string) int64 {
 }
 
 func decodeReqJSON(bodyB64 string, dst any) error {
+	if len(bodyB64) > maxRequestBodyB64 {
+		return errors.New("request body too large")
+	}
 	raw, err := decodeB64(bodyB64)
 	if err != nil {
-		return err
+		return errors.New("invalid request body encoding")
 	}
 	if len(raw) == 0 {
 		return nil
 	}
-	return json.Unmarshal(raw, dst)
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return errors.New("invalid json body")
+	}
+	return nil
 }
 
 type widgetConfig struct {
@@ -823,7 +907,7 @@ func widgetAccountStatusAndMeta(acct LinkedAccount, nowUnix int64) (status strin
 func (p *WASMPlugin) handleWidget(ctx context.Context, mailboxID int64, cfg PluginConfig, query url.Values) plugingo.HTTPResponse {
 	accts, err := p.sync.ListAccounts(ctx, mailboxID)
 	if err != nil {
-		return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
 	}
 
 	wc := parseWidgetConfig(query.Get("config"))

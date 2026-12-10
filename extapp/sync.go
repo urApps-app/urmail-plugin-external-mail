@@ -634,7 +634,7 @@ func collectSyncFolders(extra []string) []string {
 }
 
 func (s *StoreAndSync) recordSyncFailure(ctx context.Context, acct *LinkedAccount, err error) {
-	acct.LastError = err.Error()
+	acct.LastError = safeErr(err)
 	acct.ConsecutiveFailures++
 	if isAuthError(err) {
 		acct.AuthStatus = AuthStatusReauthRequired
@@ -705,6 +705,13 @@ func normalizeMessageSummary(m *MessageSummary) {
 	normalizeAddressSlice(m.To)
 }
 
+// tickIntervalSec mirrors manifest ticks[].interval ("5m"); tickJitterSec keeps
+// an account due when its previous sync landed slightly inside the window.
+const (
+	tickIntervalSec = int64(300)
+	tickJitterSec   = int64(60)
+)
+
 func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synced, failed, skipped int) {
 	accts, err := s.ListAccounts(ctx, 0)
 	if err != nil {
@@ -714,14 +721,27 @@ func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synce
 		return accts[i].LastSyncUnix < accts[j].LastSyncUnix
 	})
 	const (
-		maxTickSyncBatch    = 10
-		tickSoftBudgetSec   = 20
+		maxTickSyncBatch  = 10
+		tickSoftBudgetSec = 20
 	)
 	now := s.platform.NowUnix()
 	deadline := now + tickSoftBudgetSec
 	processed := 0
+	// sync_interval_seconds is the minimum gap between automatic syncs of one
+	// account. The scheduler itself ticks every tickIntervalSec, so smaller
+	// values are no-ops; 0 (manual "sync now") disables throttling.
+	minGap := int64(cfg.SyncIntervalSeconds)
+	if minGap <= tickIntervalSec {
+		minGap = 0
+	} else {
+		minGap -= tickJitterSec
+	}
 	for i := range accts {
 		if !accts[i].Enabled {
+			skipped++
+			continue
+		}
+		if minGap > 0 && accts[i].LastSyncUnix > 0 && now-accts[i].LastSyncUnix < minGap {
 			skipped++
 			continue
 		}

@@ -77,7 +77,7 @@ func (g *GmailClient) doJSON(ctx context.Context, method, path string, body any,
 		return err
 	}
 	if resp.Status < 200 || resp.Status >= 300 {
-		return fmt.Errorf("gmail api status %d: %s", resp.Status, string(rawResp))
+		return fmt.Errorf("gmail api status %d: %s", resp.Status, safeErrText(string(rawResp)))
 	}
 	if dst != nil && len(rawResp) > 0 {
 		return json.Unmarshal(rawResp, dst)

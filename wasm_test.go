@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -99,6 +100,8 @@ func parseWASMExports(raw []byte) (map[string]bool, error) {
 	return exports, nil
 }
 
+var semverRE = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+
 func TestManifestValid(t *testing.T) {
 	raw, err := os.ReadFile("manifest.json")
 	if err != nil {
@@ -118,6 +121,7 @@ func TestManifestValid(t *testing.T) {
 			CoreSDK       string `json:"core_sdk"`
 			UrmailVersion string `json:"urmail_version"`
 			TestedUpTo    string `json:"tested_up_to"`
+			UIContract    *int   `json:"ui_contract"`
 		} `json:"compatibility"`
 		Frontend struct {
 			Entry       string   `json:"entry"`
@@ -131,6 +135,18 @@ func TestManifestValid(t *testing.T) {
 		UISlots        []any `json:"ui_slots"`
 		CommandActions []any `json:"command_actions"`
 		HomeWidgets    []any `json:"home_widgets"`
+		// Declarations that must stay empty: external-mail has no hooks,
+		// routes, scopes or events, so nothing may be declared for them.
+		Hooks         []json.RawMessage `json:"hooks"`
+		BackendHooks  []json.RawMessage `json:"backend_hooks"`
+		Routes        []json.RawMessage `json:"routes"`
+		Scopes        []string          `json:"scopes"`
+		DelegatedScop []string          `json:"delegated_scopes"`
+		Events        []string          `json:"events"`
+		Ticks         []struct {
+			Name     string `json:"name"`
+			Interval string `json:"interval"`
+		} `json:"ticks"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("parse manifest.json: %v", err)
@@ -142,8 +158,20 @@ func TestManifestValid(t *testing.T) {
 	if manifest.ID != "external-mail" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "external-mail")
 	}
-	if manifest.Version != "3.0.8" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.8")
+	if !semverRE.MatchString(manifest.Version) {
+		t.Errorf("manifest.version = %q, want MAJOR.MINOR.PATCH", manifest.Version)
+	}
+	if manifest.Compatibility.UIContract == nil || *manifest.Compatibility.UIContract != 1 {
+		t.Errorf("compatibility.ui_contract = %v, want 1", manifest.Compatibility.UIContract)
+	}
+	if len(manifest.Hooks)+len(manifest.BackendHooks)+len(manifest.Routes)+len(manifest.Scopes)+len(manifest.DelegatedScop)+len(manifest.Events) != 0 {
+		t.Errorf("external-mail declares no hooks/routes/scopes/events; declarations must match behaviour")
+	}
+	if len(manifest.Ticks) != 1 || manifest.Ticks[0].Name != "sync_external_mail" || manifest.Ticks[0].Interval != "5m" {
+		t.Errorf("unexpected ticks: %+v", manifest.Ticks)
+	}
+	if len(manifest.Frontend.Stylesheets) != 0 {
+		t.Errorf("frontend.stylesheets must be omitted: %+v", manifest.Frontend.Stylesheets)
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")

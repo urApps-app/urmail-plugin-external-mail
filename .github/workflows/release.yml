@@ -7,27 +7,77 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  # Pinned urmail core ref used to build urmailctl (pack/sign). The core repository
+  # must carry this tag before any extension release is cut.
+  URMAILCTL_REF: v1.3.0
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create/upload the GitHub Release asset
     steps:
+      - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          re_tag='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if ! [[ "${RELEASE_TAG}" =~ ${re_tag} ]]; then
+            echo "::error::release tag has an invalid format" >&2
+            exit 1
+          fi
+
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Check tag matches manifest version
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          MANIFEST_VERSION="$(jq -r .version manifest.json)"
+          if [ "${RELEASE_TAG}" != "v${MANIFEST_VERSION}" ]; then
+            echo "::error::tag ${RELEASE_TAG} does not match manifest.json version ${MANIFEST_VERSION}" >&2
+            exit 1
+          fi
+
+      - name: Checkout urmail at pinned ref for urmailctl
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: urApps-app/urmail
+          ref: ${{ env.URMAILCTL_REF }}
+          path: .urmail-src
+          persist-credentials: false
+
+      - name: Set up Go (for urmailctl)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: .urmail-src/go.mod
+          cache: false
+
+      - name: Build urmailctl
+        run: (cd .urmail-src && go build -o "${RUNNER_TEMP}/urmailctl" ./cmd/urmailctl)
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
-      - name: Install esbuild if missing
-        run: node -e "require.resolve('esbuild')" 2>/dev/null || npm install --no-save --no-package-lock esbuild
+      - name: Install frontend dependencies (locked)
+        run: npm ci --prefix frontend --no-audit --no-fund
 
       - name: Build WASM and ESM
         run: make build
@@ -35,41 +85,50 @@ jobs:
       - name: Run tests
         run: go test -v ./...
 
-      - name: Build urmailctl
-        run: |
-          git clone --depth 1 https://github.com/urApps-app/urmail.git /tmp/urmail && (cd /tmp/urmail && go build -o /tmp/urmailctl ./cmd/urmailctl)
-
       - name: Pack and sign .urplug
         env:
           URMAIL_OFFICIAL_SIGNING_KEY: ${{ secrets.URMAIL_OFFICIAL_SIGNING_KEY }}
         run: |
+          set -euo pipefail
           if [ -z "${URMAIL_OFFICIAL_SIGNING_KEY}" ]; then
             echo "URMAIL_OFFICIAL_SIGNING_KEY secret is not set" >&2
             exit 1
           fi
-          printf '%s\n' "${URMAIL_OFFICIAL_SIGNING_KEY}" > /tmp/signing.key
-          chmod 600 /tmp/signing.key
-          make pack URMAILCTL=/tmp/urmailctl SIGNING_KEY=/tmp/signing.key
-          rm -f /tmp/signing.key
+          KEY_FILE="${RUNNER_TEMP}/signing.key"
+          trap 'rm -f "${KEY_FILE}"' EXIT
+          (umask 077 && printf '%s\n' "${URMAIL_OFFICIAL_SIGNING_KEY}" > "${KEY_FILE}")
+          make pack URMAILCTL="${RUNNER_TEMP}/urmailctl" SIGNING_KEY="${KEY_FILE}"
 
       - name: Upload Release Asset
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: dist/external-mail.urplug
+          fail_on_unmatched_files: true
 
+      # The dispatch payload carries ONLY repo/tag/asset. The catalog workflow
+      # validates every field against strict allow-lists and derives the kind itself.
       - name: Notify urmail-catalog
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           CATALOG_DISPATCH_TOKEN: ${{ secrets.CATALOG_DISPATCH_TOKEN }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_ASSET: external-mail.urplug
         run: |
+          set -euo pipefail
           if [ -z "${CATALOG_DISPATCH_TOKEN}" ]; then
             echo "CATALOG_DISPATCH_TOKEN is not set; skipping catalog dispatch"
             exit 0
           fi
+          PAYLOAD="$(jq -cn \
+            --arg repo "${RELEASE_REPO}" \
+            --arg tag "${RELEASE_TAG}" \
+            --arg asset "${RELEASE_ASSET}" \
+            '{event_type: "extension-released", client_payload: {repo: $repo, tag: $tag, asset: $asset}}')"
           curl -fsSL -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${CATALOG_DISPATCH_TOKEN}" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             https://api.github.com/repos/urApps-app/urmail-catalog/dispatches \
-            -d "{\"event_type\":\"extension-released\",\"client_payload\":{\"repo\":\"${{ github.repository }}\",\"tag\":\"${{ github.ref_name }}\",\"kind\":\"plugin\",\"asset\":\"external-mail.urplug\"}}"
+            -d "${PAYLOAD}"

@@ -1,5 +1,5 @@
-github.com/urApps-app/urmail/sdk/plugin-go v1.0.0 h1:YRNQHbOCUzMk9WchFtuJMZo6dvwoSc4rCP7TRe9A0xQ=
-github.com/urApps-app/urmail/sdk/plugin-go v1.0.0/go.mod h1:NpHXTYfK4h424WYDXux0EIT2eNXtuu4UJh0sP9YIVZU=
+github.com/urApps-app/urmail/sdk/plugin-go v1.1.0 h1:aNoei/3R4xiAmzlwhEDprQ9NhcN1HtWugYOIh+BN7oA=
+github.com/urApps-app/urmail/sdk/plugin-go v1.1.0/go.mod h1:NpHXTYfK4h424WYDXux0EIT2eNXtuu4UJh0sP9YIVZU=
 golang.org/x/net v0.63.0 h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0=
 golang.org/x/net v0.63.0/go.mod h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=
 golang.org/x/text v0.44.0 h1:YItdp/mQNGnsmrgpcdA5yQ3bnRxCfo/Tj/iByGW9GGo=

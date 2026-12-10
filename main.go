@@ -138,6 +138,11 @@ func handleHTTP() (rc int32) {
 
 //go:wasmexport on_event
 func onEvent() (rc int32) {
+	defer func() {
+		if r := recover(); r != nil {
+			rc = plugingo.OutputJSON(plugingo.EventResponse{OK: false})
+		}
+	}()
 	return plugingo.OutputJSON(plugingo.EventResponse{OK: true})
 }
 
@@ -179,6 +184,11 @@ func onTick() (rc int32) {
 
 //go:wasmexport on_config_changed
 func onConfigChanged() (rc int32) {
+	defer func() {
+		if r := recover(); r != nil {
+			rc = plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: "internal panic"})
+		}
+	}()
 	return plugingo.OutputJSON(plugingo.StatusResponse{OK: true})
 }
 

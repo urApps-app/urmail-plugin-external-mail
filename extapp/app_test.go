@@ -16,6 +16,7 @@ import (
 )
 
 type mockPlatform struct {
+	kvGetErr error
 	kv          map[string][]byte
 	nowUnix     int64
 	configJSON  string
@@ -64,6 +65,9 @@ func (m *mockPlatform) MailSMTPSend(_ context.Context, req plugingo.SMTPSendRequ
 }
 
 func (m *mockPlatform) KVGet(_ context.Context, key string) ([]byte, bool, error) {
+	if m.kvGetErr != nil {
+		return nil, false, m.kvGetErr
+	}
 	v, ok := m.kv[key]
 	if !ok {
 		return nil, false, nil

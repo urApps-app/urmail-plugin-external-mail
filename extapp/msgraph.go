@@ -72,7 +72,7 @@ func (m *MSGraphClient) doJSON(ctx context.Context, method, pathOrURL string, bo
 		return err
 	}
 	if resp.Status < 200 || resp.Status >= 300 {
-		return fmt.Errorf("msgraph api status %d: %s", resp.Status, string(rawResp))
+		return fmt.Errorf("msgraph api status %d: %s", resp.Status, safeErrText(string(rawResp)))
 	}
 	if dst != nil && len(rawResp) > 0 {
 		return json.Unmarshal(rawResp, dst)

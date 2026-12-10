@@ -282,7 +282,7 @@ function ExternalMailSettingsPanel({
     setListMessage(ctx.i18n.t("plugin.external_mail.ui.starting_oauth", "Starting OAuth flow..."));
     try {
       const res = await ctx.api.post<{ auth_url?: string }>(`${RPC_BASE}/oauth/start`, { provider });
-      if (!res?.auth_url) {
+      if (!res?.auth_url || !/^https:\/\//i.test(res.auth_url)) {
         setListError(true);
         setListMessage(
           ctx.i18n.t("plugin.external_mail.ui.oauth_url_unavailable", "OAuth authorization URL unavailable."),
@@ -802,9 +802,7 @@ function ExternalMailShellNavItem({
 }) {
   const isExpanded = Boolean(context?.isExpanded);
   const label = ctx.i18n.t("plugin.external-mail.name", "External Mail");
-  const isActive =
-    typeof window !== "undefined" &&
-    window.location.pathname.startsWith("/workspace/apps/external-mail");
+  const isActive = (ctx.router.getCurrentPath?.() ?? "").startsWith("/workspace/apps/external-mail");
 
   const handleClick = () => {
     ctx.router.navigate("/workspace/apps/external-mail");
