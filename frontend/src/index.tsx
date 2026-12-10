@@ -587,6 +587,67 @@ function ExternalUnifiedInboxNavItem({
   );
 }
 
+interface ExternalAccountFolder {
+  id: string;
+  name: string;
+  special_use?: string;
+  unread_count?: number;
+}
+
+function resolveExternalFolderMeta(
+  id: string,
+  name: string,
+  specialUse: string | undefined,
+  t: UrMailPluginContext["i18n"]["t"],
+): { label: string; rank: number } {
+  const su = (specialUse ?? "").trim().toLowerCase();
+  const normId = id.trim().toUpperCase();
+  const normName = name.trim().toUpperCase();
+  const match = (candidates: string[]) =>
+    candidates.includes(normId) || candidates.includes(normName);
+
+  if (su === "\\inbox" || match(["INBOX"])) {
+    return { label: t("plugin.external_mail.folder.inbox", "Inbox"), rank: 1 };
+  }
+  if (su === "\\flagged" || match(["STARRED", "FLAGGED"])) {
+    return { label: t("plugin.external_mail.folder.starred", "Starred"), rank: 2 };
+  }
+  if (match(["IMPORTANT"])) {
+    return { label: t("plugin.external_mail.folder.important", "Important"), rank: 3 };
+  }
+  if (su === "\\drafts" || match(["DRAFT", "DRAFTS"])) {
+    return { label: t("plugin.external_mail.folder.drafts", "Drafts"), rank: 4 };
+  }
+  if (su === "\\sent" || match(["SENT", "SENT MESSAGES", "SENT ITEMS", "SENT MAIL"])) {
+    return { label: t("plugin.external_mail.folder.sent", "Sent"), rank: 5 };
+  }
+  if (su === "\\archive" || su === "\\all" || match(["ARCHIVE", "ALL MAIL"])) {
+    return { label: t("plugin.external_mail.folder.archive", "Archive"), rank: 6 };
+  }
+  if (su === "\\junk" || match(["SPAM", "JUNK", "JUNK EMAIL"])) {
+    return { label: t("plugin.external_mail.folder.spam", "Spam"), rank: 7 };
+  }
+  if (su === "\\trash" || match(["TRASH", "DELETED MESSAGES", "DELETED ITEMS"])) {
+    return { label: t("plugin.external_mail.folder.trash", "Trash"), rank: 8 };
+  }
+  if (match(["CATEGORY_PERSONAL"])) {
+    return { label: t("plugin.external_mail.folder.category_personal", "Primary"), rank: 20 };
+  }
+  if (match(["CATEGORY_SOCIAL"])) {
+    return { label: t("plugin.external_mail.folder.category_social", "Social"), rank: 21 };
+  }
+  if (match(["CATEGORY_PROMOTIONS"])) {
+    return { label: t("plugin.external_mail.folder.category_promotions", "Promotions"), rank: 22 };
+  }
+  if (match(["CATEGORY_UPDATES"])) {
+    return { label: t("plugin.external_mail.folder.category_updates", "Updates"), rank: 23 };
+  }
+  if (match(["CATEGORY_FORUMS"])) {
+    return { label: t("plugin.external_mail.folder.category_forums", "Forums"), rank: 24 };
+  }
+  return { label: name || id, rank: 50 };
+}
+
 function ExternalAccountsNavSection({
   ctx,
   regionCtx,
@@ -599,7 +660,7 @@ function ExternalAccountsNavSection({
   const [accounts, setAccounts] = useState<ExternalAccount[]>(() => getAccounts());
   const [sectionOpen, setSectionOpen] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [foldersByAccount, setFoldersByAccount] = useState<Record<string, string[]>>({});
+  const [foldersByAccount, setFoldersByAccount] = useState<Record<string, ExternalAccountFolder[]>>({});
 
   useEffect(() => {
     setAccounts(getAccounts());
@@ -619,18 +680,36 @@ function ExternalAccountsNavSection({
     setExpandedIds((prev) => ({ ...prev, [acct.id]: nextOpen }));
     if (nextOpen && !foldersByAccount[acct.id]) {
       try {
-        const res = await ctx.api.get<{ folders?: Array<{ name?: string; path?: string }> }>(
-          `${RPC_BASE}/accounts/${encodeURIComponent(acct.id)}/folders`,
-        );
-        const names = (res?.folders ?? [])
-          .map((f) => String(f.path ?? f.name ?? "").trim())
-          .filter(Boolean);
+        const res = await ctx.api.get<{
+          folders?: Array<{
+            id?: string;
+            name?: string;
+            path?: string;
+            special_use?: string;
+            unread_count?: number;
+          }>;
+        }>(`${RPC_BASE}/accounts/${encodeURIComponent(acct.id)}/folders`);
+        const items: ExternalAccountFolder[] = (res?.folders ?? [])
+          .map((f) => {
+            const id = String(f.id ?? f.path ?? f.name ?? "").trim();
+            const name = String(f.name ?? f.path ?? f.id ?? "").trim();
+            return {
+              id,
+              name: name || id,
+              special_use: f.special_use,
+              unread_count: typeof f.unread_count === "number" ? f.unread_count : undefined,
+            };
+          })
+          .filter((f) => Boolean(f.id));
         setFoldersByAccount((prev) => ({
           ...prev,
-          [acct.id]: names.length > 0 ? names : ["INBOX"],
+          [acct.id]: items.length > 0 ? items : [{ id: "INBOX", name: "INBOX", special_use: "\\Inbox" }],
         }));
       } catch {
-        setFoldersByAccount((prev) => ({ ...prev, [acct.id]: ["INBOX"] }));
+        setFoldersByAccount((prev) => ({
+          ...prev,
+          [acct.id]: [{ id: "INBOX", name: "INBOX", special_use: "\\Inbox" }],
+        }));
       }
     }
   };
@@ -654,7 +733,15 @@ function ExternalAccountsNavSection({
         <div className="space-y-0.5">
           {accounts.map((acct) => {
             const isExpanded = Boolean(expandedIds[acct.id]);
-            const acctFolders = foldersByAccount[acct.id] ?? ["INBOX"];
+            const rawFolders = foldersByAccount[acct.id] ?? [
+              { id: "INBOX", name: "INBOX", special_use: "\\Inbox" },
+            ];
+            const acctFolders = rawFolders
+              .map((f) => ({
+                ...f,
+                ...resolveExternalFolderMeta(f.id, f.name, f.special_use, ctx.i18n.t),
+              }))
+              .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.label.localeCompare(b.label)));
             return (
               <div key={acct.id} className="space-y-0.5">
                 <button
@@ -667,22 +754,28 @@ function ExternalAccountsNavSection({
                 </button>
                 {isExpanded && (
                   <div className="pl-3 space-y-0.5">
-                    {acctFolders.map((folderName) => {
-                      const enc = makeExternalFolderEnc(acct.id, folderName);
+                    {acctFolders.map((folder) => {
+                      const enc = makeExternalFolderEnc(acct.id, folder.id);
                       const isActive = activeFolder === enc;
                       return (
                         <button
                           key={enc}
                           type="button"
                           onClick={() => onSelectFolder?.(enc)}
+                          title={folder.label}
                           className={[
-                            "w-full flex items-center rounded-md px-2.5 py-1 text-xs transition-colors",
+                            "w-full flex items-center justify-between gap-2 rounded-md px-2.5 py-1 text-xs transition-colors",
                             isActive
                               ? "bg-[var(--um-row-selected)] text-[var(--um-ink)] font-medium"
                               : "text-[var(--um-ink-secondary)] hover:bg-[var(--um-row-hover)] hover:text-[var(--um-ink)]",
                           ].join(" ")}
                         >
-                          <span className="truncate">{folderName}</span>
+                          <span className="truncate">{folder.label}</span>
+                          {typeof folder.unread_count === "number" && folder.unread_count > 0 && (
+                            <span className="text-[10px] font-medium tabular-nums opacity-75">
+                              {folder.unread_count}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -862,8 +955,9 @@ export function activate(ctx: UrMailPluginContext): () => void {
       const parsed = parseExternalFolderEnc(activeFolder);
       if (parsed) {
         const acct = cachedAccounts.find((a) => a.id === parsed.accountId);
-        const acctLabel = acct?.email_address || acct?.display_name || parsed.accountId;
-        return `${acctLabel} / ${parsed.folder}`;
+        const acctLabel = acct?.email || parsed.accountId;
+        const folderMeta = resolveExternalFolderMeta(parsed.folder, parsed.folder, undefined, ctx.i18n.t);
+        return `${acctLabel} · ${folderMeta.label}`;
       }
       return current;
     },

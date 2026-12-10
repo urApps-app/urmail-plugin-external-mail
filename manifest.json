@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "external-mail",
   "name": "External Mail Sync",
-  "version": "3.0.6",
+  "version": "3.0.7",
   "publisher": "urmail-official",
   "description": "Connect and synchronize external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.",
   "i18n": {
