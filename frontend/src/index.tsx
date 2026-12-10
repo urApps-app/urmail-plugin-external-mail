@@ -529,6 +529,236 @@ function ExternalMailSettingsPanel({
   );
 }
 
+function ExternalUnifiedInboxNavItem({
+  ctx,
+  regionCtx,
+  getAccounts,
+}: {
+  ctx: UrMailPluginContext;
+  regionCtx: Record<string, unknown>;
+  getAccounts: () => ExternalAccount[];
+}) {
+  const [accounts, setAccounts] = useState<ExternalAccount[]>(() => getAccounts());
+  useEffect(() => {
+    setAccounts(getAccounts());
+    return ctx.hooks.addAction("mail.accounts.changed", () => {
+      setAccounts(getAccounts());
+    });
+  }, [ctx, getAccounts]);
+
+  if (accounts.length === 0) return null;
+  const activeFolder = String(regionCtx.activeFolder ?? "");
+  const isCollapsed = Boolean(regionCtx.isCollapsed);
+  const onSelectFolder = regionCtx.onSelectFolder as ((folder: string) => void) | undefined;
+  const isActive = activeFolder === "__unified_inbox__";
+  const label = ctx.i18n.t("plugin.external_mail.ui.unified_inbox", "Unified Inbox");
+
+  return (
+    <button
+      type="button"
+      data-testid="ext-unified-inbox-btn"
+      onClick={() => onSelectFolder?.("__unified_inbox__")}
+      title={label}
+      className={[
+        "w-full flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors",
+        isCollapsed ? "justify-center px-2" : "justify-start",
+        isActive
+          ? "bg-[var(--um-row-selected)] text-[var(--um-ink)]"
+          : "text-[var(--um-ink-secondary)] hover:bg-[var(--um-row-hover)] hover:text-[var(--um-ink)]",
+      ].join(" ")}
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="w-4 h-4 shrink-0"
+        aria-hidden="true"
+      >
+        <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+        <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
+        <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
+      </svg>
+      {!isCollapsed && <span className="truncate">{label}</span>}
+    </button>
+  );
+}
+
+function ExternalAccountsNavSection({
+  ctx,
+  regionCtx,
+  getAccounts,
+}: {
+  ctx: UrMailPluginContext;
+  regionCtx: Record<string, unknown>;
+  getAccounts: () => ExternalAccount[];
+}) {
+  const [accounts, setAccounts] = useState<ExternalAccount[]>(() => getAccounts());
+  const [sectionOpen, setSectionOpen] = useState(true);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [foldersByAccount, setFoldersByAccount] = useState<Record<string, string[]>>({});
+
+  useEffect(() => {
+    setAccounts(getAccounts());
+    return ctx.hooks.addAction("mail.accounts.changed", () => {
+      setAccounts(getAccounts());
+    });
+  }, [ctx, getAccounts]);
+
+  const isCollapsed = Boolean(regionCtx.isCollapsed);
+  if (isCollapsed || accounts.length === 0) return null;
+
+  const activeFolder = String(regionCtx.activeFolder ?? "");
+  const onSelectFolder = regionCtx.onSelectFolder as ((folder: string) => void) | undefined;
+
+  const toggleAccount = async (acct: ExternalAccount) => {
+    const nextOpen = !expandedIds[acct.id];
+    setExpandedIds((prev) => ({ ...prev, [acct.id]: nextOpen }));
+    if (nextOpen && !foldersByAccount[acct.id]) {
+      try {
+        const res = await ctx.api.get<{ folders?: Array<{ name?: string; path?: string }> }>(
+          `${RPC_BASE}/accounts/${encodeURIComponent(acct.id)}/folders`,
+        );
+        const names = (res?.folders ?? [])
+          .map((f) => String(f.path ?? f.name ?? "").trim())
+          .filter(Boolean);
+        setFoldersByAccount((prev) => ({
+          ...prev,
+          [acct.id]: names.length > 0 ? names : ["INBOX"],
+        }));
+      } catch {
+        setFoldersByAccount((prev) => ({ ...prev, [acct.id]: ["INBOX"] }));
+      }
+    }
+  };
+
+  return (
+    <div
+      data-testid="external-mail-accounts-nav"
+      className="mt-4 pt-3 border-t border-[var(--um-border)] space-y-1"
+    >
+      <button
+        type="button"
+        onClick={() => setSectionOpen((o) => !o)}
+        className="w-full px-2 pb-1 flex items-center justify-between text-xs font-medium text-[var(--um-ink-secondary)] hover:text-[var(--um-ink)]"
+      >
+        <span className="truncate">
+          {ctx.i18n.t("plugin.external_mail.ui.external_accounts", "External Accounts")}
+        </span>
+        <span className="text-[10px]">{sectionOpen ? "▾" : "▸"}</span>
+      </button>
+      {sectionOpen && (
+        <div className="space-y-0.5">
+          {accounts.map((acct) => {
+            const isExpanded = Boolean(expandedIds[acct.id]);
+            const acctFolders = foldersByAccount[acct.id] ?? ["INBOX"];
+            return (
+              <div key={acct.id} className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => void toggleAccount(acct)}
+                  className="w-full flex items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-xs text-[var(--um-ink-secondary)] hover:bg-[var(--um-row-hover)] hover:text-[var(--um-ink)]"
+                >
+                  <span className="truncate font-medium">{acct.email || acct.id}</span>
+                  <span className="text-[10px] shrink-0">{isExpanded ? "▾" : "▸"}</span>
+                </button>
+                {isExpanded && (
+                  <div className="pl-3 space-y-0.5">
+                    {acctFolders.map((folderName) => {
+                      const enc = makeExternalFolderEnc(acct.id, folderName);
+                      const isActive = activeFolder === enc;
+                      return (
+                        <button
+                          key={enc}
+                          type="button"
+                          onClick={() => onSelectFolder?.(enc)}
+                          className={[
+                            "w-full flex items-center rounded-md px-2.5 py-1 text-xs transition-colors",
+                            isActive
+                              ? "bg-[var(--um-row-selected)] text-[var(--um-ink)] font-medium"
+                              : "text-[var(--um-ink-secondary)] hover:bg-[var(--um-row-hover)] hover:text-[var(--um-ink)]",
+                          ].join(" ")}
+                        >
+                          <span className="truncate">{folderName}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ExternalMailShellNavItem({
+  ctx,
+  context,
+}: {
+  ctx: UrMailPluginContext;
+  context?: Record<string, unknown>;
+}) {
+  const isExpanded = Boolean(context?.isExpanded);
+  const label = ctx.i18n.t("plugin.external-mail.name", "External Mail");
+  const isActive =
+    typeof window !== "undefined" &&
+    window.location.pathname.startsWith("/workspace/apps/external-mail");
+
+  const handleClick = () => {
+    ctx.router.navigate("/workspace/apps/external-mail");
+    if (typeof context?.onNavigate === "function") {
+      (context.onNavigate as () => void)();
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={handleClick}
+      aria-label={label}
+      title={label}
+      data-testid="external-mail-nav-item"
+      className={
+        isExpanded
+          ? [
+              "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+              isActive
+                ? "bg-accent text-accent-foreground shadow-sm"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+            ].join(" ")
+          : [
+              "flex h-9 w-9 items-center justify-center rounded-md transition-colors",
+              isActive
+                ? "bg-accent text-accent-foreground shadow-sm"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+            ].join(" ")
+      }
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="h-4 w-4 shrink-0"
+        aria-hidden="true"
+      >
+        <rect width="20" height="16" x="2" y="4" rx="2" />
+        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+      </svg>
+      {isExpanded && <span className="truncate">{label}</span>}
+    </button>
+  );
+}
+
 export function activate(ctx: UrMailPluginContext): () => void {
   let cachedAccounts: ExternalAccount[] = [];
   let nextSyntheticUid = 900_000_000;
@@ -575,42 +805,37 @@ export function activate(ctx: UrMailPluginContext): () => void {
   };
   void refreshAccounts();
 
-  ctx.hooks.addFilter<FolderTreeItem[]>(
-    "mail.accounts.tree",
-    (folders) => {
-      if (!Array.isArray(folders)) {
-        return folders;
-      }
-      if (cachedAccounts.length === 0) {
-        return folders;
-      }
-      const next = [...folders];
-      if (!next.some((f) => f.name_enc === "__unified_inbox__")) {
-        next.push({
-          name: ctx.i18n.t("plugin.external_mail.ui.unified_inbox", "Unified Inbox"),
-          name_enc: "__unified_inbox__",
-          delimiter: "/",
-          source: PLUGIN_ID,
-        });
-      }
-      for (const acct of cachedAccounts) {
-        const enc = makeExternalFolderEnc(acct.id, "INBOX");
-        if (!next.some((f) => f.name_enc === enc)) {
-          next.push({
-            name: acct.email || acct.id,
-            name_enc: enc,
-            delimiter: "/",
-            source: PLUGIN_ID,
-            account_id: acct.id,
-            provider: acct.provider,
-            auth_status: acct.auth_status,
-          });
-        }
-      }
-      return next;
-    },
-    20,
-  );
+  ctx.regions.register("workspace.mail.top.nav", {
+    id: "external-mail-unified-inbox",
+    priority: 10,
+    render: (regionCtx) => (
+      <ExternalUnifiedInboxNavItem
+        ctx={ctx}
+        regionCtx={regionCtx}
+        getAccounts={() => cachedAccounts}
+      />
+    ),
+  });
+
+  ctx.regions.register("workspace.mail.accounts.nav", {
+    id: "external-mail-accounts-section",
+    priority: 10,
+    render: (regionCtx) => (
+      <ExternalAccountsNavSection
+        ctx={ctx}
+        regionCtx={regionCtx}
+        getAccounts={() => cachedAccounts}
+      />
+    ),
+  });
+
+  ctx.regions.register("workspace.shell.nav", {
+    id: "external-mail-nav",
+    priority: 30,
+    render: (regionCtx) => (
+      <ExternalMailShellNavItem ctx={ctx} context={regionCtx} />
+    ),
+  });
 
   ctx.hooks.addFilter<MessageQueryPayload>(
     "mail.messages.query",
@@ -823,6 +1048,7 @@ export function activate(ctx: UrMailPluginContext): () => void {
   ctx.regions.register("workspace.settings.tabs", {
     id: "external-mail-accounts",
     priority: 20,
+    when: (regionCtx) => !regionCtx?.pluginId || regionCtx.pluginId === PLUGIN_ID,
     render: () => (
       <ExternalMailSettingsPanel
         ctx={ctx}

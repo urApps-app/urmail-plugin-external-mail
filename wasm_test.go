@@ -71,8 +71,8 @@ func TestManifestValid(t *testing.T) {
 	if manifest.ID != "external-mail" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "external-mail")
 	}
-	if manifest.Version != "3.0.2" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.2")
+	if manifest.Version != "3.0.3" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.3")
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
@@ -105,7 +105,8 @@ func TestFrontendESMOutput(t *testing.T) {
 	bundle := string(raw)
 	for _, required := range []string{
 		"@urmail/ui",
-		"mail.accounts.tree",
+		"workspace.mail.top.nav",
+		"workspace.mail.accounts.nav",
 		"mail.messages.query",
 		"mail.message.actions",
 		"workspace.settings.tabs",
