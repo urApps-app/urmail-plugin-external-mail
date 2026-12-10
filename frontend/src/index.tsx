@@ -531,6 +531,35 @@ function ExternalMailSettingsPanel({
 
 export function activate(ctx: UrMailPluginContext): () => void {
   let cachedAccounts: ExternalAccount[] = [];
+  let nextSyntheticUid = 900_000_000;
+  const messageRefByUid = new Map<number, { accountId: string; externalId: string; folder: string }>();
+
+  const registerMessageRefs = (
+    msgs: Record<string, unknown>[],
+    fallbackAccountId?: string,
+    fallbackFolder = "INBOX",
+  ): Record<string, unknown>[] =>
+    msgs.map((msg) => {
+      const accountId = String(msg.account_id ?? fallbackAccountId ?? "");
+      const externalId = String(msg.id ?? msg.uid ?? "");
+      const folder = String(msg.folder ?? fallbackFolder);
+      let uid = typeof msg.uid === "number" && Number.isFinite(msg.uid) ? msg.uid : NaN;
+      if (!Number.isFinite(uid)) {
+        uid = ++nextSyntheticUid;
+      }
+      if (accountId && externalId) {
+        messageRefByUid.set(uid, { accountId, externalId, folder });
+      }
+      const flags = Array.isArray(msg.flags) ? [...(msg.flags as string[])] : [];
+      if (msg.seen === true && !flags.includes("\\Seen")) flags.push("\\Seen");
+      if (msg.flagged === true && !flags.includes("\\Flagged")) flags.push("\\Flagged");
+      return {
+        ...msg,
+        uid,
+        flags,
+        source: PLUGIN_ID,
+      };
+    });
 
   const locale = getActiveLocale();
   void ctx.i18n.load(locale).catch(() => {});
@@ -649,7 +678,8 @@ export function activate(ctx: UrMailPluginContext): () => void {
           method: "GET",
           signal: args.signal,
         });
-        const messages = Array.isArray(res?.messages) ? res.messages : [];
+        const rawMessages = Array.isArray(res?.messages) ? res.messages : [];
+        const messages = registerMessageRefs(rawMessages);
         const total = typeof res?.total === "number" ? res.total : messages.length;
         const hasMore = Boolean(res?.has_more);
         return {
@@ -693,7 +723,8 @@ export function activate(ctx: UrMailPluginContext): () => void {
           signal: args.signal,
         },
       );
-      const messages = Array.isArray(res?.messages) ? res.messages : [];
+      const rawMessages = Array.isArray(res?.messages) ? res.messages : [];
+      const messages = registerMessageRefs(rawMessages, parsed.accountId, parsed.folder);
       const total = typeof res?.total === "number" ? res.total : messages.length;
       const nextCursor = typeof res?.next_cursor === "string" ? res.next_cursor : "";
       return {
@@ -703,6 +734,54 @@ export function activate(ctx: UrMailPluginContext): () => void {
         offset,
         truncated: Boolean(nextCursor),
         next_page_token: nextCursor || undefined,
+      };
+    },
+    20,
+  );
+
+  ctx.hooks.addFilterAsync<Record<string, unknown> | null>(
+    "mail.message.reader",
+    async (current, rawArgs) => {
+      if (current != null) {
+        return current;
+      }
+      const args = (rawArgs ?? {}) as {
+        activeFolder?: string;
+        folder?: string;
+        uid?: number;
+        signal?: AbortSignal;
+      };
+      const activeFolder = args.activeFolder ?? args.folder ?? "";
+      const parsed = parseExternalFolderEnc(activeFolder);
+      const isExternalFolder = activeFolder === "__unified_inbox__" || Boolean(parsed);
+      if (!isExternalFolder || typeof args.uid !== "number") {
+        return current;
+      }
+      const ref = messageRefByUid.get(args.uid);
+      const accountId = ref?.accountId ?? parsed?.accountId;
+      const externalId = ref?.externalId ?? String(args.uid);
+      if (!accountId || !externalId) {
+        return current;
+      }
+      const res = await ctx.api.request<{ message?: Record<string, unknown> }>(
+        `${RPC_BASE}/accounts/${encodeURIComponent(accountId)}/messages/${encodeURIComponent(externalId)}`,
+        { method: "GET", signal: args.signal },
+      );
+      const detail = res?.message;
+      if (!detail) {
+        return current;
+      }
+      const flags = Array.isArray(detail.flags) ? [...(detail.flags as string[])] : [];
+      if (detail.seen === true && !flags.includes("\\Seen")) flags.push("\\Seen");
+      if (detail.flagged === true && !flags.includes("\\Flagged")) flags.push("\\Flagged");
+      return {
+        ...detail,
+        uid: args.uid,
+        folder: String(detail.folder ?? ref?.folder ?? parsed?.folder ?? "INBOX"),
+        text: typeof detail.text === "string" ? detail.text : (detail.text_body as string | undefined) ?? "",
+        html: typeof detail.html === "string" ? detail.html : (detail.html_body as string | undefined) ?? "",
+        flags,
+        source: PLUGIN_ID,
       };
     },
     20,
