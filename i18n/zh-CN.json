@@ -80,6 +80,7 @@
   "plugin.external_mail.widget.item.synced_days_ago": "{{days}} 天前同步",
   "plugin.external_mail.command.sync_now": "立即同步外部邮箱",
   "plugin.external_mail.command.manage_accounts": "管理外部邮箱账号",
+  "plugin.external_mail.ui.external_accounts": "外部邮箱",
   "plugin.external_mail.ui.connected_accounts": "已连接的外部邮箱",
   "plugin.external_mail.ui.add_imap_account": "添加 IMAP / SMTP 账号",
   "plugin.external_mail.ui.email_address": "邮箱地址",

@@ -80,6 +80,7 @@
   "plugin.external_mail.widget.item.synced_days_ago": "Synced {{days}}d ago",
   "plugin.external_mail.command.sync_now": "Sync External Mail Now",
   "plugin.external_mail.command.manage_accounts": "Manage External Mail Accounts",
+  "plugin.external_mail.ui.external_accounts": "External Accounts",
   "plugin.external_mail.ui.connected_accounts": "Connected External Accounts",
   "plugin.external_mail.ui.add_imap_account": "Add IMAP / SMTP Account",
   "plugin.external_mail.ui.email_address": "Email Address",

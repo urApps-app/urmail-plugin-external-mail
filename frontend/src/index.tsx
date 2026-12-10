@@ -851,6 +851,25 @@ export function activate(ctx: UrMailPluginContext): () => void {
     ),
   });
 
+  ctx.hooks.addFilter<string>(
+    "mail.folder.display_name",
+    (current, rawContext) => {
+      const context = (rawContext ?? {}) as { activeFolder?: string };
+      const activeFolder = context.activeFolder ?? "";
+      if (activeFolder === "__unified_inbox__") {
+        return ctx.i18n.t("plugin.external_mail.ui.unified_inbox", "Unified Inbox");
+      }
+      const parsed = parseExternalFolderEnc(activeFolder);
+      if (parsed) {
+        const acct = cachedAccounts.find((a) => a.id === parsed.accountId);
+        const acctLabel = acct?.email_address || acct?.display_name || parsed.accountId;
+        return `${acctLabel} / ${parsed.folder}`;
+      }
+      return current;
+    },
+    20,
+  );
+
   ctx.hooks.addFilter<MessageQueryPayload>(
     "mail.messages.query",
     (query, rawContext) => {
