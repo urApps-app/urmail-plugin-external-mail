@@ -135,10 +135,12 @@ function ExternalMailMessageActions({
     typeof message.id === "string" ? parseCompositeMessageId(message.id) : null;
 
   const accountId =
-    (message.linked_account_id != null ? String(message.linked_account_id) : "") ||
-    compositeRef?.accountId ||
+    (typeof message.account_id === "string" && message.account_id) ||
     parsedFolder?.accountId ||
-    "";
+    compositeRef?.accountId ||
+    (typeof message.linked_account_id === "number" && message.linked_account_id > 0
+      ? String(message.linked_account_id)
+      : "");
   const nativeId =
     (typeof message.provider_native_id === "string" ? message.provider_native_id : "") ||
     compositeRef?.nativeId ||
@@ -148,8 +150,9 @@ function ExternalMailMessageActions({
     return null;
   }
 
-  const isRead = Boolean(message.read ?? message.seen);
-  const isStarred = Boolean(message.starred ?? message.flagged);
+  const msgFlags = Array.isArray(message.flags) ? (message.flags as unknown[]) : [];
+  const isRead = Boolean(message.read ?? message.seen ?? msgFlags.includes("\\Seen"));
+  const isStarred = Boolean(message.starred ?? message.flagged ?? msgFlags.includes("\\Flagged"));
 
   const runAction = async (path: string, body: Record<string, unknown>) => {
     setBusy(true);
@@ -855,18 +858,42 @@ function ExternalMailShellNavItem({
 export function activate(ctx: UrMailPluginContext): () => void {
   let cachedAccounts: ExternalAccount[] = [];
   let nextSyntheticUid = 900_000_000;
-  const MAX_MESSAGE_REFS = 500;
+  const MAX_MESSAGE_REFS = 2000;
   const messageRefByUid = new Map<number, { accountId: string; externalId: string; folder: string }>();
+  const uidByKey = new Map<string, number>();
+
+  const normalizeFlags = (msg: Record<string, unknown>): string[] => {
+    const flags = Array.isArray(msg.flags) ? [...(msg.flags as string[])] : [];
+    if ((msg.read === true || msg.seen === true) && !flags.includes("\\Seen")) {
+      flags.push("\\Seen");
+    }
+    if ((msg.starred === true || msg.flagged === true) && !flags.includes("\\Flagged")) {
+      flags.push("\\Flagged");
+    }
+    return flags;
+  };
 
   const rememberMessageRef = (uid: number, ref: { accountId: string; externalId: string; folder: string }) => {
+    const key = `${ref.accountId}\0${ref.externalId}`;
+    const existingUid = uidByKey.get(key);
+    if (existingUid !== undefined && existingUid !== uid) {
+      messageRefByUid.delete(existingUid);
+    }
     if (messageRefByUid.has(uid)) {
+      const prev = messageRefByUid.get(uid);
+      if (prev) {
+        uidByKey.delete(`${prev.accountId}\0${prev.externalId}`);
+      }
       messageRefByUid.delete(uid);
     }
     messageRefByUid.set(uid, ref);
+    uidByKey.set(key, uid);
     while (messageRefByUid.size > MAX_MESSAGE_REFS) {
-      const oldest = messageRefByUid.keys().next();
+      const oldest = messageRefByUid.entries().next();
       if (oldest.done) break;
-      messageRefByUid.delete(oldest.value);
+      const [oldestUid, oldestRef] = oldest.value;
+      messageRefByUid.delete(oldestUid);
+      uidByKey.delete(`${oldestRef.accountId}\0${oldestRef.externalId}`);
     }
   };
 
@@ -877,21 +904,33 @@ export function activate(ctx: UrMailPluginContext): () => void {
   ): Record<string, unknown>[] =>
     msgs.map((msg) => {
       const accountId = String(msg.account_id ?? fallbackAccountId ?? "");
-      const externalId = String(msg.id ?? msg.uid ?? "");
+      const externalId = String(msg.provider_native_id ?? msg.id ?? "");
       const folder = String(msg.folder ?? fallbackFolder);
+      const key = accountId && externalId ? `${accountId}\0${externalId}` : "";
       let uid = typeof msg.uid === "number" && Number.isFinite(msg.uid) ? msg.uid : NaN;
+      if (!Number.isFinite(uid) && key) {
+        const mapped = uidByKey.get(key);
+        if (mapped !== undefined) {
+          uid = mapped;
+        }
+      }
       if (!Number.isFinite(uid)) {
         uid = ++nextSyntheticUid;
       }
       if (accountId && externalId) {
         rememberMessageRef(uid, { accountId, externalId, folder });
       }
-      const flags = Array.isArray(msg.flags) ? [...(msg.flags as string[])] : [];
-      if (msg.seen === true && !flags.includes("\\Seen")) flags.push("\\Seen");
-      if (msg.flagged === true && !flags.includes("\\Flagged")) flags.push("\\Flagged");
+      const { thread_id: rawThreadId, ...rest } = msg;
+      const flags = normalizeFlags(msg);
       return {
-        ...msg,
+        ...rest,
+        ...(typeof rawThreadId === "string" && rawThreadId ? { external_thread_id: rawThreadId } : {}),
         uid,
+        account_id: accountId,
+        provider_native_id: externalId || undefined,
+        from: Array.isArray(msg.from) ? msg.from : [],
+        size: typeof msg.size === "number" ? msg.size : typeof msg.size_bytes === "number" ? msg.size_bytes : 0,
+        preview: typeof msg.preview === "string" ? msg.preview : typeof msg.snippet === "string" ? msg.snippet : undefined,
         flags,
         source: PLUGIN_ID,
       };
@@ -1111,7 +1150,7 @@ export function activate(ctx: UrMailPluginContext): () => void {
       }
       const ref = messageRefByUid.get(args.uid);
       const accountId = ref?.accountId ?? parsed?.accountId;
-      const externalId = ref?.externalId ?? String(args.uid);
+      const externalId = ref?.externalId ?? "";
       if (!accountId || !externalId) {
         return current;
       }
@@ -1123,15 +1162,28 @@ export function activate(ctx: UrMailPluginContext): () => void {
       if (!detail) {
         return current;
       }
-      const flags = Array.isArray(detail.flags) ? [...(detail.flags as string[])] : [];
-      if (detail.seen === true && !flags.includes("\\Seen")) flags.push("\\Seen");
-      if (detail.flagged === true && !flags.includes("\\Flagged")) flags.push("\\Flagged");
+      const { thread_id: rawThreadId, ...detailRest } = detail;
+      const flags = normalizeFlags(detail);
+      const attachments = Array.isArray(detail.attachments)
+        ? (detail.attachments as Record<string, unknown>[]).map((att) => ({
+            ...att,
+            size: typeof att.size === "number" ? att.size : typeof att.size_bytes === "number" ? att.size_bytes : 0,
+          }))
+        : [];
       return {
-        ...detail,
+        ...detailRest,
+        ...(typeof rawThreadId === "string" && rawThreadId ? { external_thread_id: rawThreadId } : {}),
         uid: args.uid,
+        account_id: accountId,
+        provider_native_id: String(detail.provider_native_id ?? externalId),
         folder: String(detail.folder ?? ref?.folder ?? parsed?.folder ?? "INBOX"),
-        text: typeof detail.text === "string" ? detail.text : (detail.text_body as string | undefined) ?? "",
-        html: typeof detail.html === "string" ? detail.html : (detail.html_body as string | undefined) ?? "",
+        from: Array.isArray(detail.from) ? detail.from : [],
+        to: Array.isArray(detail.to) ? detail.to : [],
+        text: typeof detail.text === "string" ? detail.text : typeof detail.text_body === "string" ? detail.text_body : "",
+        html: typeof detail.html === "string" ? detail.html : typeof detail.html_body === "string" ? detail.html_body : "",
+        size: typeof detail.size === "number" ? detail.size : typeof detail.size_bytes === "number" ? detail.size_bytes : 0,
+        preview: typeof detail.preview === "string" ? detail.preview : typeof detail.snippet === "string" ? detail.snippet : undefined,
+        attachments,
         flags,
         source: PLUGIN_ID,
       };
