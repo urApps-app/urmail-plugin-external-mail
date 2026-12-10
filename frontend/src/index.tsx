@@ -793,6 +793,7 @@ export function activate(ctx: UrMailPluginContext): () => void {
 
   const locale = getActiveLocale();
   void ctx.i18n.load(locale).catch(() => {});
+  const getAccounts = () => cachedAccounts;
 
   const refreshAccounts = async () => {
     try {
@@ -812,7 +813,7 @@ export function activate(ctx: UrMailPluginContext): () => void {
       <ExternalUnifiedInboxNavItem
         ctx={ctx}
         regionCtx={regionCtx}
-        getAccounts={() => cachedAccounts}
+        getAccounts={getAccounts}
       />
     ),
   });
@@ -824,7 +825,7 @@ export function activate(ctx: UrMailPluginContext): () => void {
       <ExternalAccountsNavSection
         ctx={ctx}
         regionCtx={regionCtx}
-        getAccounts={() => cachedAccounts}
+        getAccounts={getAccounts}
       />
     ),
   });
