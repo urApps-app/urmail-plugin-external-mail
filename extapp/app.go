@@ -294,11 +294,16 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	if !validAccountID(acctID) {
 		return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": "account not found"})
 	}
-	acct, err := p.sync.GetAccount(ctx, acctID)
+	acct, err := p.sync.getAccountForMailbox(ctx, mailboxID, acctID)
 	if err != nil || acct.MailboxID != mailboxID {
 		return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": "account not found"})
 	}
-	_ = p.sync.ensureFreshToken(ctx, cfg, acct)
+	if len(parts) > 1 && !acct.Enabled {
+		return jsonMarshalResponse(http.StatusForbidden, map[string]any{"error": "account disabled"})
+	}
+	if len(parts) > 1 {
+		_ = p.sync.ensureFreshToken(ctx, cfg, acct)
+	}
 
 	if len(parts) == 1 && method == http.MethodDelete {
 		if err := p.sync.DeleteAccount(ctx, mailboxID, acctID); err != nil {
@@ -581,7 +586,17 @@ func (p *WASMPlugin) listAccountMessages(ctx context.Context, acct *LinkedAccoun
 		msgs, next, err := NewMSGraphClient(p.platform, "", acct.AccessToken).ListMessages(ctx, folder, q, cursor, limit)
 		return msgs, next, len(msgs), err
 	default:
-		return NewIMAPSMTPClient(p.platform, *acct).ListMessages(ctx, folder, cursor, limit, offset)
+		messages, next, total, err := NewIMAPSMTPClient(p.platform, *acct).ListMessages(ctx, folder, cursor, limit, offset)
+		if err != nil || q == "" {
+			return messages, next, total, err
+		}
+		filtered := messages[:0]
+		for _, m := range messages {
+			if matchesQuery(m, strings.ToLower(q)) {
+				filtered = append(filtered, m)
+			}
+		}
+		return filtered, next, total, nil
 	}
 }
 

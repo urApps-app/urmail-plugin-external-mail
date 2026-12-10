@@ -2,6 +2,7 @@ package extapp
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
@@ -109,12 +110,33 @@ func (c *IMAPSMTPClient) ListMessages(ctx context.Context, folder, cursor string
 		folder = "INBOX"
 	}
 	req := c.baseIMAPReq("fetch_headers")
+	req.OrderByInternalDate = offset == 0
 	req.Folder = folder
 	req.Limit = limit
 	req.Offset = offset
-	if strings.HasPrefix(cursor, "before:") {
-		if ts, err := strconv.ParseInt(strings.TrimPrefix(cursor, "before:"), 10, 64); err == nil && ts > 0 {
-			req.BeforeUnix = ts
+	if cursor != "" {
+		parts := strings.Split(cursor, ":")
+		if len(parts) < 2 || len(parts) > 4 || parts[0] != "before" {
+			return nil, "", 0, errors.New("invalid IMAP cursor")
+		}
+		ts, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || ts <= 0 {
+			return nil, "", 0, errors.New("invalid IMAP cursor")
+		}
+		req.BeforeUnix = ts
+		if len(parts) >= 3 {
+			uid, err := strconv.ParseUint(parts[2], 10, 32)
+			if err != nil || uid == 0 {
+				return nil, "", 0, errors.New("invalid IMAP cursor")
+			}
+			req.BeforeUID = uint32(uid)
+		}
+		if len(parts) == 4 {
+			validity, err := strconv.ParseUint(parts[3], 10, 32)
+			if err != nil || validity == 0 {
+				return nil, "", 0, errors.New("invalid IMAP cursor")
+			}
+			req.UIDValidity = uint32(validity)
 		}
 	}
 	resp, err := c.platform.MailIMAPOp(ctx, req)
@@ -126,16 +148,24 @@ func (c *IMAPSMTPClient) ListMessages(ctx context.Context, folder, cursor string
 	}
 	out := make([]MessageSummary, 0, len(resp.Messages))
 	var oldestUnix int64
+	var oldestUID uint32
 	for _, m := range resp.Messages {
 		sum := imapMsgToSummary(folder, m)
-		if ts := msgSortUnix(sum); ts > 0 && (oldestUnix == 0 || ts < oldestUnix) {
-			oldestUnix = ts
+		ts := msgSortUnix(sum)
+		if sum.InternalDate != nil {
+			ts = sum.InternalDate.Unix()
+		}
+		if ts > 0 && (oldestUnix == 0 || ts < oldestUnix || (ts == oldestUnix && m.UID < oldestUID)) {
+			oldestUnix, oldestUID = ts, m.UID
 		}
 		out = append(out, sum)
 	}
 	var nextCursor string
-	if len(out) >= limit && oldestUnix > 0 && (req.BeforeUnix == 0 || oldestUnix < req.BeforeUnix) {
-		nextCursor = fmt.Sprintf("before:%d", oldestUnix)
+	if len(out) >= limit && oldestUnix > 0 && (req.BeforeUnix == 0 || oldestUnix < req.BeforeUnix || (oldestUnix == req.BeforeUnix && oldestUID < req.BeforeUID)) {
+		nextCursor = fmt.Sprintf("before:%d:%d", oldestUnix, oldestUID)
+		if resp.UIDValidity != 0 {
+			nextCursor += ":" + strconv.FormatUint(uint64(resp.UIDValidity), 10)
+		}
 	}
 	return out, nextCursor, resp.Total, nil
 }
@@ -146,7 +176,8 @@ func (c *IMAPSMTPClient) FetchRawMessage(ctx context.Context, nativeID string) (
 		return nil, MessageSummary{}, err
 	}
 	req := c.baseIMAPReq("fetch_body")
-	req.Folder = folder
+	req.Folder = folder.name
+	req.UIDValidity = folder.validity
 	req.UID = uid
 	resp, err := c.platform.MailIMAPOp(ctx, req)
 	if err != nil {
@@ -161,9 +192,9 @@ func (c *IMAPSMTPClient) FetchRawMessage(ctx context.Context, nativeID string) (
 	}
 	var summary MessageSummary
 	if len(resp.Messages) > 0 {
-		summary = imapMsgToSummary(folder, resp.Messages[0])
+		summary = imapMsgToSummary(folder.name, resp.Messages[0])
 	} else {
-		summary = MessageSummary{ProviderNativeID: nativeID, FolderLabels: []string{folder}}
+		summary = MessageSummary{ProviderNativeID: nativeID, FolderLabels: []string{folder.name}}
 	}
 	return raw, summary, nil
 }
@@ -178,10 +209,14 @@ func (c *IMAPSMTPClient) GetMessage(ctx context.Context, nativeID string) (*Mess
 }
 
 func (c *IMAPSMTPClient) MarkRead(ctx context.Context, nativeIDs []string, read bool) error {
-	byFolder := groupIMAPNativeIDs(nativeIDs)
+	byFolder, err := groupIMAPNativeIDs(nativeIDs)
+	if err != nil {
+		return err
+	}
 	for folder, uids := range byFolder {
 		req := c.baseIMAPReq("mark_read")
-		req.Folder = folder
+		req.Folder = folder.name
+		req.UIDValidity = folder.validity
 		req.UIDs = uids
 		req.Read = read
 		resp, err := c.platform.MailIMAPOp(ctx, req)
@@ -196,10 +231,14 @@ func (c *IMAPSMTPClient) MarkRead(ctx context.Context, nativeIDs []string, read 
 }
 
 func (c *IMAPSMTPClient) MarkStarred(ctx context.Context, nativeIDs []string, starred bool) error {
-	byFolder := groupIMAPNativeIDs(nativeIDs)
+	byFolder, err := groupIMAPNativeIDs(nativeIDs)
+	if err != nil {
+		return err
+	}
 	for folder, uids := range byFolder {
 		req := c.baseIMAPReq("set_starred")
-		req.Folder = folder
+		req.Folder = folder.name
+		req.UIDValidity = folder.validity
 		req.UIDs = uids
 		req.Starred = starred
 		resp, err := c.platform.MailIMAPOp(ctx, req)
@@ -214,10 +253,14 @@ func (c *IMAPSMTPClient) MarkStarred(ctx context.Context, nativeIDs []string, st
 }
 
 func (c *IMAPSMTPClient) DeleteMessages(ctx context.Context, nativeIDs []string) error {
-	byFolder := groupIMAPNativeIDs(nativeIDs)
+	byFolder, err := groupIMAPNativeIDs(nativeIDs)
+	if err != nil {
+		return err
+	}
 	for folder, uids := range byFolder {
 		req := c.baseIMAPReq("delete")
-		req.Folder = folder
+		req.Folder = folder.name
+		req.UIDValidity = folder.validity
 		req.UIDs = uids
 		resp, err := c.platform.MailIMAPOp(ctx, req)
 		if err != nil {
@@ -318,41 +361,58 @@ func (c *IMAPSMTPClient) SyncDelta(ctx context.Context, folder string, cursor Sy
 	return msgs, next, nil
 }
 
-func formatIMAPNativeID(folder string, uid uint32) string {
-	return fmt.Sprintf("%s:%d", folder, uid)
+type imapFolderGeneration struct {
+	name     string
+	validity uint32
 }
 
-func parseIMAPNativeID(nativeID string) (string, uint32, error) {
-	idx := strings.LastIndexByte(nativeID, ':')
-	if idx <= 0 || idx == len(nativeID)-1 {
-		if uid, err := strconv.ParseUint(nativeID, 10, 32); err == nil && uid > 0 {
-			return "INBOX", uint32(uid), nil
+func formatIMAPNativeID(folder string, uid, validity uint32) string {
+	if validity == 0 {
+		return fmt.Sprintf("%s:%d", folder, uid)
+	}
+	return fmt.Sprintf("imap2~%d~%d~%s", validity, uid, base64.RawURLEncoding.EncodeToString([]byte(folder)))
+}
+
+func parseIMAPNativeID(id string) (imapFolderGeneration, uint32, error) {
+	var generation imapFolderGeneration
+	if strings.HasPrefix(id, "imap2~") && !strings.Contains(id, ":") {
+		parts := strings.Split(id, "~")
+		if len(parts) == 4 {
+			validity, ve := strconv.ParseUint(parts[1], 10, 32)
+			uid, ue := strconv.ParseUint(parts[2], 10, 32)
+			name, ne := base64.RawURLEncoding.DecodeString(parts[3])
+			if ve == nil && ue == nil && ne == nil && validity != 0 && uid != 0 && len(name) > 0 {
+				return imapFolderGeneration{string(name), uint32(validity)}, uint32(uid), nil
+			}
 		}
-		return "", 0, fmt.Errorf("invalid imap native id %q", nativeID)
+		return generation, 0, errors.New("invalid IMAP message id")
 	}
-	folder := nativeID[:idx]
-	uid, err := strconv.ParseUint(nativeID[idx+1:], 10, 32)
-	if err != nil || uid == 0 {
-		return "", 0, fmt.Errorf("invalid imap uid in %q", nativeID)
+	folder, number := "INBOX", id
+	if idx := strings.LastIndexByte(id, ':'); idx >= 0 {
+		folder, number = id[:idx], id[idx+1:]
 	}
-	return folder, uint32(uid), nil
+	uid, err := strconv.ParseUint(number, 10, 32)
+	if err != nil || folder == "" || uid == 0 {
+		return generation, 0, errors.New("invalid IMAP message id")
+	}
+	return imapFolderGeneration{name: folder}, uint32(uid), nil
 }
 
-func groupIMAPNativeIDs(ids []string) map[string][]uint32 {
-	out := make(map[string][]uint32)
+func groupIMAPNativeIDs(ids []string) (map[imapFolderGeneration][]uint32, error) {
+	out := make(map[imapFolderGeneration][]uint32)
 	for _, id := range ids {
 		folder, uid, err := parseIMAPNativeID(id)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		out[folder] = append(out[folder], uid)
 	}
-	return out
+	return out, nil
 }
 
 func imapMsgToSummary(folder string, m plugingo.IMAPMessage) MessageSummary {
 	s := MessageSummary{
-		ProviderNativeID: formatIMAPNativeID(folder, m.UID),
+		ProviderNativeID: formatIMAPNativeID(folder, m.UID, m.UIDValidity),
 		FolderLabels:     []string{folder},
 		Subject:          m.Subject,
 		From:             parseAddressList(m.From),

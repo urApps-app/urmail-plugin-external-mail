@@ -3,7 +3,7 @@ module github.com/urApps-app/urmail-plugin-external-mail
 go 1.26.0
 
 require (
-	github.com/urApps-app/urmail/sdk/plugin-go v1.1.0
+	github.com/urApps-app/urmail/sdk/plugin-go v1.2.0
 	golang.org/x/net v0.63.0
 )
 

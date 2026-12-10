@@ -16,13 +16,14 @@ import (
 )
 
 type mockPlatform struct {
-	kvGetErr error
-	kv          map[string][]byte
-	nowUnix     int64
-	configJSON  string
-	httpHandler func(req plugingo.OutboundHTTPRequest) (plugingo.OutboundHTTPResponse, error)
-	imapHandler func(req plugingo.IMAPOpRequest) (plugingo.IMAPOpResponse, error)
-	smtpHandler func(req plugingo.SMTPSendRequest) (plugingo.SMTPSendResponse, error)
+	sourceAccess func() int
+	kvGetErr     error
+	kv           map[string][]byte
+	nowUnix      int64
+	configJSON   string
+	httpHandler  func(req plugingo.OutboundHTTPRequest) (plugingo.OutboundHTTPResponse, error)
+	imapHandler  func(req plugingo.IMAPOpRequest) (plugingo.IMAPOpResponse, error)
+	smtpHandler  func(req plugingo.SMTPSendRequest) (plugingo.SMTPSendResponse, error)
 }
 
 func newMockPlatform() *mockPlatform {
@@ -34,6 +35,12 @@ func newMockPlatform() *mockPlatform {
 }
 
 func (m *mockPlatform) HostAPICall(_ context.Context, req plugingo.HostAPICallRequest) (plugingo.HostAPICallResponse, error) {
+	if strings.HasSuffix(req.Path, "/source-mail-access") {
+		if m.sourceAccess != nil {
+			return plugingo.HostAPICallResponse{Status: m.sourceAccess()}, nil
+		}
+		return plugingo.HostAPICallResponse{Status: 204}, nil
+	}
 	if req.Path == "/api/plugin/v1/self/config" {
 		return plugingo.HostAPICallResponse{
 			Status:  200,

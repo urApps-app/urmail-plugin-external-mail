@@ -235,3 +235,21 @@ func onDeactivate() (rc int32) {
 }
 
 func main() {}
+
+//go:wasmexport on_source
+func onSource() (rc int32) {
+	defer func() {
+		if recover() != nil {
+			rc = plugingo.OutputJSON(plugingo.ProviderResponse{Error: "SOURCE_UNAVAILABLE"})
+		}
+	}()
+	var req plugingo.ProviderRequest
+	if err := plugingo.InputJSON(&req); err != nil {
+		return plugingo.OutputJSON(plugingo.ProviderResponse{Error: "INVALID_PARAMS"})
+	}
+	app, err := getPlugin()
+	if err != nil {
+		return plugingo.OutputJSON(plugingo.ProviderResponse{Error: "SOURCE_UNAVAILABLE"})
+	}
+	return plugingo.OutputJSON(app.OnSource(context.Background(), req))
+}

@@ -31,7 +31,7 @@ func TestWASMBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse wasm exports: %v", err)
 	}
-	for _, sym := range []string{"handle_http", "on_event", "on_action", "on_tick", "on_config_changed", "on_activate", "on_deactivate"} {
+	for _, sym := range []string{"handle_http", "on_source", "on_event", "on_action", "on_tick", "on_config_changed", "on_activate", "on_deactivate"} {
 		if !exports[sym] {
 			t.Errorf("compiled wasm missing required export %q", sym)
 		}
@@ -152,8 +152,8 @@ func TestManifestValid(t *testing.T) {
 		t.Fatalf("parse manifest.json: %v", err)
 	}
 
-	if manifest.SchemaVersion != 4 {
-		t.Errorf("manifest.schema_version = %d, want 4", manifest.SchemaVersion)
+	if manifest.SchemaVersion != 5 {
+		t.Errorf("manifest.schema_version = %d, want 5", manifest.SchemaVersion)
 	}
 	if manifest.ID != "external-mail" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "external-mail")
@@ -161,11 +161,11 @@ func TestManifestValid(t *testing.T) {
 	if !semverRE.MatchString(manifest.Version) {
 		t.Errorf("manifest.version = %q, want MAJOR.MINOR.PATCH", manifest.Version)
 	}
-	if manifest.Compatibility.UIContract == nil || *manifest.Compatibility.UIContract != 1 {
-		t.Errorf("compatibility.ui_contract = %v, want 1", manifest.Compatibility.UIContract)
+	if manifest.Compatibility.UIContract == nil || *manifest.Compatibility.UIContract != 2 {
+		t.Errorf("compatibility.ui_contract = %v, want 2", manifest.Compatibility.UIContract)
 	}
-	if len(manifest.Hooks)+len(manifest.BackendHooks)+len(manifest.Routes)+len(manifest.Scopes)+len(manifest.DelegatedScop)+len(manifest.Events) != 0 {
-		t.Errorf("external-mail declares no hooks/routes/scopes/events; declarations must match behaviour")
+	if len(manifest.Hooks)+len(manifest.BackendHooks)+len(manifest.Routes)+len(manifest.Events) != 0 {
+		t.Errorf("external-mail declares no hooks/routes/events; declarations must match behaviour")
 	}
 	if len(manifest.Ticks) != 1 || manifest.Ticks[0].Name != "sync_external_mail" || manifest.Ticks[0].Interval != "5m" {
 		t.Errorf("unexpected ticks: %+v", manifest.Ticks)
@@ -179,14 +179,14 @@ func TestManifestValid(t *testing.T) {
 	if manifest.Publisher != "urmail-official" {
 		t.Errorf("manifest.publisher = %q, want %q", manifest.Publisher, "urmail-official")
 	}
-	if manifest.Compatibility.CoreSDK != "^2.0.0" {
-		t.Errorf("compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^2.0.0")
+	if manifest.Compatibility.CoreSDK != "^3.0.0" {
+		t.Errorf("compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
 	}
-	if manifest.Compatibility.TestedUpTo != "1.2.0" {
-		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "1.2.0")
+	if manifest.Compatibility.TestedUpTo != "2.0.0" {
+		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.0.0")
 	}
-	if manifest.Frontend.RenderMode != "esm" || manifest.Frontend.Entry != "dist/index.mjs" {
-		t.Errorf("frontend = %+v, want render_mode=esm entry=dist/index.mjs", manifest.Frontend)
+	if manifest.Frontend.Entry != "" || !reflect.DeepEqual(manifest.DelegatedScop, []string{"source.mail:read", "source.mail:write", "source.mail:send"}) || !reflect.DeepEqual(manifest.Scopes, manifest.DelegatedScop) {
+		t.Fatal("source access scopes and isolated navigation must match the v5 contract")
 	}
 	if manifest.I18n.Textdomain != "plugin:external-mail" || manifest.I18n.LocalesDir != "i18n" {
 		t.Errorf("i18n = %+v, want textdomain=plugin:external-mail locales_dir=i18n", manifest.I18n)
@@ -196,22 +196,14 @@ func TestManifestValid(t *testing.T) {
 	}
 }
 
-func TestFrontendESMOutput(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("dist", "index.mjs"))
+func TestIsolatedAccountManagementPage(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("ui", "accounts.html"))
 	if err != nil {
-		t.Fatalf("read dist/index.mjs: %v", err)
+		t.Fatal(err)
 	}
-	bundle := string(raw)
-	for _, required := range []string{
-		"@urmail/ui",
-		"workspace.mail.top.nav",
-		"workspace.mail.accounts.nav",
-		"mail.messages.query",
-		"mail.message.actions",
-		"workspace.settings.tabs",
-	} {
-		if !strings.Contains(bundle, required) {
-			t.Errorf("dist/index.mjs missing expected symbol/hook %q", required)
+	for _, feature := range []string{"plugin-ui-sdk.js", "createPluginUIBridge", "oauth.authorize", "accounts/test"} {
+		if !strings.Contains(string(raw), feature) {
+			t.Errorf("missing account feature %s", feature)
 		}
 	}
 }

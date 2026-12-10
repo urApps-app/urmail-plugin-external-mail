@@ -12,7 +12,7 @@ permissions:
 env:
   # Pinned urmail core ref used to build urmailctl (pack/sign). The core repository
   # must carry this tag before any extension release is cut.
-  URMAILCTL_REF: v1.3.0
+  URMAILCTL_REF: v2.0.0
 
 jobs:
   release:
@@ -71,15 +71,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-
-      - name: Install frontend dependencies (locked)
-        run: npm ci --prefix frontend --no-audit --no-fund
-
-      - name: Build WASM and ESM
+      - name: Build WASM
         run: make build
 
       - name: Run tests

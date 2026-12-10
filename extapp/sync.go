@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"html"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	plugingo "github.com/urApps-app/urmail/sdk/plugin-go"
 )
 
 const (
@@ -241,6 +244,10 @@ func (s *StoreAndSync) deleteKeysByPrefix(ctx context.Context, prefix string, li
 }
 
 func (s *StoreAndSync) GetAccount(ctx context.Context, id string) (*LinkedAccount, error) {
+	return s.getAccountForMailbox(ctx, 0, id)
+}
+
+func (s *StoreAndSync) getAccountForMailbox(ctx context.Context, mailboxID int64, id string) (*LinkedAccount, error) {
 	raw, ok, err := s.platform.KVGet(ctx, secretAccountKVKey(id))
 	if err != nil || !ok || len(raw) == 0 {
 		// Graceful fallback for legacy acct:<id> entries.
@@ -256,6 +263,9 @@ func (s *StoreAndSync) GetAccount(ctx context.Context, id string) (*LinkedAccoun
 	if err := json.Unmarshal(raw, &acct); err != nil {
 		return nil, err
 	}
+	if mailboxID > 0 && acct.MailboxID != mailboxID {
+		return nil, fmt.Errorf("account not found")
+	}
 	if err := decryptAccountCredentials(ctx, s.platform, &acct); err != nil {
 		return nil, err
 	}
@@ -263,7 +273,7 @@ func (s *StoreAndSync) GetAccount(ctx context.Context, id string) (*LinkedAccoun
 }
 
 func (s *StoreAndSync) DeleteAccount(ctx context.Context, mailboxID int64, id string) error {
-	acct, err := s.GetAccount(ctx, id)
+	acct, err := s.getAccountForMailbox(ctx, mailboxID, id)
 	if err != nil {
 		return err
 	}
@@ -308,19 +318,38 @@ func (s *StoreAndSync) scanAccountsForMailbox(ctx context.Context, mailboxID int
 			continue
 		}
 		seen[acct.ID] = struct{}{}
+		if mailboxID != 0 && acct.MailboxID != mailboxID {
+			continue
+		}
 		if err := decryptAccountCredentials(ctx, s.platform, &acct); err != nil {
 			continue
 		}
-		if mailboxID == 0 || acct.MailboxID == mailboxID {
-			out = append(out, acct)
-		}
+		out = append(out, acct)
 	}
 	return out, nil
 }
 
 func (s *StoreAndSync) ListAccounts(ctx context.Context, mailboxID int64) ([]LinkedAccount, error) {
 	if mailboxID == 0 {
-		return s.scanAccountsForMailbox(ctx, 0)
+		// The index exposes only mailbox IDs. Read credentials only after checking
+		// current access for that owner; a revoked owner's rows stay untouched.
+		keys, err := s.platform.KVList(ctx, kvMailboxAccountsPrefix, 5000)
+		if err != nil {
+			return nil, err
+		}
+		var accounts []LinkedAccount
+		for _, key := range keys {
+			owner, err := strconv.ParseInt(strings.TrimPrefix(key, kvMailboxAccountsPrefix), 10, 64)
+			if err != nil || owner <= 0 || !s.mailboxSourceEnabled(ctx, owner) {
+				continue
+			}
+			items, err := s.ListAccounts(ctx, owner)
+			if err != nil {
+				return nil, err
+			}
+			accounts = append(accounts, items...)
+		}
+		return accounts, nil
 	}
 	ids, ok, err := s.loadMailboxAccountIndex(ctx, mailboxID)
 	if err != nil {
@@ -340,7 +369,7 @@ func (s *StoreAndSync) ListAccounts(ctx context.Context, mailboxID int64) ([]Lin
 	}
 	var out []LinkedAccount
 	for _, id := range ids {
-		acct, err := s.GetAccount(ctx, id)
+		acct, err := s.getAccountForMailbox(ctx, mailboxID, id)
 		if err != nil {
 			continue
 		}
@@ -593,7 +622,11 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 			merged = append(merged, m)
 		}
 		sort.Slice(merged, func(i, j int) bool {
-			return msgSortUnix(merged[i]) > msgSortUnix(merged[j])
+			a, b := msgSortUnix(merged[i]), msgSortUnix(merged[j])
+			if a != b {
+				return a > b
+			}
+			return merged[i].ProviderNativeID < merged[j].ProviderNativeID
 		})
 		if len(merged) > maxIndexed {
 			merged = merged[:maxIndexed]
@@ -712,6 +745,14 @@ const (
 	tickJitterSec   = int64(60)
 )
 
+func (s *StoreAndSync) mailboxSourceEnabled(ctx context.Context, mailboxID int64) bool {
+	if mailboxID <= 0 {
+		return false
+	}
+	resp, err := s.platform.HostAPICall(ctx, plugingo.HostAPICallRequest{Method: "GET", Path: fmt.Sprintf("/api/plugin/v1/mailboxes/%d/source-mail-access", mailboxID)})
+	return err == nil && resp.Status == 204
+}
+
 func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synced, failed, skipped int) {
 	accts, err := s.ListAccounts(ctx, 0)
 	if err != nil {
@@ -754,6 +795,10 @@ func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synce
 			continue
 		}
 		if processed >= maxTickSyncBatch || s.platform.NowUnix() >= deadline {
+			skipped++
+			continue
+		}
+		if !s.mailboxSourceEnabled(ctx, accts[i].MailboxID) {
 			skipped++
 			continue
 		}
@@ -818,7 +863,13 @@ func (s *StoreAndSync) UnifiedInbox(ctx context.Context, mailboxID int64, opts U
 		}
 	}
 	sort.Slice(all, func(i, j int) bool {
-		return all[i].SortUnix > all[j].SortUnix
+		if all[i].SortUnix != all[j].SortUnix {
+			return all[i].SortUnix > all[j].SortUnix
+		}
+		if all[i].AccountID != all[j].AccountID {
+			return all[i].AccountID < all[j].AccountID
+		}
+		return all[i].ProviderNativeID < all[j].ProviderNativeID
 	})
 
 	total := len(all)

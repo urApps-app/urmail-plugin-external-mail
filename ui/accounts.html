@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/_plugin-sdk/ui-base.css">
+<title>External mail accounts</title>
+<style>
+body{margin:auto;max-width:52rem;padding:1rem}h2{font-size:1.1rem}section{margin-bottom:2rem}form,li,.actions{display:flex;gap:.65rem;flex-wrap:wrap;align-items:center}label{display:grid;gap:.3rem;min-width:10rem;flex:1 1 12rem}ul{padding:0}li{padding:.5rem 0}li span{flex:1 1 13rem;overflow-wrap:anywhere}button{cursor:pointer}input,button{font:inherit;border:1px solid var(--um-border);border-radius:.4rem;padding:.4rem .6rem}input{width:100%;box-sizing:border-box}.actions{width:100%}
+</style>
+<script src="/_plugin-sdk/plugin-ui-sdk.js"></script>
+</head>
+<body>
+<section>
+<h2 data-i18n="plugin.external_mail.ui.connected_accounts">Connected external accounts</h2>
+<ul id="accounts"></ul>
+<div class="actions" id="oauth"></div>
+</section>
+<section id="binding" hidden>
+<h2 data-i18n="plugin.external_mail.ui.add_imap_account">Add IMAP / SMTP account</h2>
+<form id="account-form">
+<label><span data-i18n="plugin.external_mail.ui.email_address">Email address</span><input type="email" name="email" required autocomplete="email"></label>
+<label><span data-i18n="plugin.external_mail.ui.imap_host">IMAP host</span><input name="imap_host" required></label>
+<label><span data-i18n="plugin.external_mail.ui.imap_port">IMAP port</span><input name="imap_port" type="number" value="993" min="1" max="65535" required></label>
+<label><span data-i18n="plugin.external_mail.ui.smtp_host">SMTP host</span><input name="smtp_host" required></label>
+<label><span data-i18n="plugin.external_mail.ui.smtp_port">SMTP port</span><input name="smtp_port" type="number" value="465" min="1" max="65535" required></label>
+<label><span data-i18n="plugin.external_mail.ui.username">Username</span><input name="username" autocomplete="username" required></label>
+<label><span data-i18n="plugin.external_mail.ui.password">Password / app password</span><input name="password" type="password" autocomplete="new-password" required></label>
+<div class="actions"><button type="button" id="test" data-i18n="plugin.external_mail.ui.test_connection">Test connection</button><button type="submit" data-i18n="plugin.external_mail.ui.add_account">Add account</button></div>
+</form>
+</section>
+<p role="status" id="status"></p>
+<script>
+"use strict";
+const bridge = window.UrmailPluginUISDK.createPluginUIBridge();
+const status = document.querySelector("#status");
+const form = document.querySelector("#account-form");
+let t = (_key, fallback) => fallback;
+function button(label, run) {
+  const control = document.createElement("button");
+  control.type = "button";
+  control.textContent = label;
+  control.addEventListener("click", () => perform(control, run));
+  return control;
+}
+async function perform(control, run) {
+  control.disabled = true;
+  status.textContent = "";
+  try { await run(); }
+  catch (error) { status.textContent = error.message || String(error); }
+  finally { control.disabled = false; }
+}
+async function refresh() {
+  const [settings, result] = await Promise.all([bridge.rpc("GET","status"),bridge.rpc("GET","accounts")]);
+  const rows = result.accounts.map(account => {
+    const row = document.createElement("li");
+    const email = document.createElement("span");
+    email.textContent = account.email;
+    const path = "accounts/" + encodeURIComponent(account.id);
+    row.append(email, button(t("plugin.external_mail.ui.sync","Sync"), async () => {
+      await bridge.rpc("POST",path+"/sync",{}); await refresh();
+    }),button(t("plugin.external_mail.ui.remove","Remove"),async () => {
+      await bridge.rpc("DELETE",path); await refresh();
+    }));
+    return row;
+  });
+  const accounts = document.querySelector("#accounts");
+  accounts.replaceChildren(...rows);
+  if (rows.length === 0) accounts.textContent = t("plugin.external_mail.ui.no_accounts","No external accounts connected yet.");
+  document.querySelector("#binding").hidden = !settings.allow_user_binding;
+  const actions = [];
+  for (const [provider, label] of [["gmail","Connect Gmail"],["msgraph","Connect Outlook / M365"]]) {
+    if (!settings.allow_user_binding || !settings.oauth_providers?.[provider]) continue;
+    actions.push(button(t("plugin.external_mail.ui.connect_"+provider,label),async () => {
+      const {auth_url} = await bridge.rpc("POST","oauth/start",{provider});
+      await bridge.emitAction("oauth.authorize",{url:auth_url});
+    }));
+  }
+  document.querySelector("#oauth").replaceChildren(...actions);
+}
+function payload() {
+  const data = Object.fromEntries(new FormData(form));
+  return {...data, imap_port:Number(data.imap_port), smtp_port:Number(data.smtp_port), provider:"generic_imap_smtp", imap_tls_mode:"tls", smtp_tls_mode:"tls"};
+}
+form.addEventListener("submit", event => {
+  event.preventDefault();
+  perform(form.querySelector('[type="submit"]'),async () => { await bridge.rpc("POST","accounts",payload()); form.reset(); await refresh(); });
+});
+document.querySelector("#test").addEventListener("click", event => {
+  if (form.reportValidity()) perform(event.currentTarget,async () => { await bridge.rpc("POST","accounts/test",payload()); status.textContent=t("plugin.external_mail.ui.connection_succeeded","Connection succeeded."); });
+});
+async function start() {
+  const locale = await bridge.getLocale();
+  document.documentElement.lang = locale;
+  const translations = await bridge.loadTranslations(locale);
+  t = translations.t;
+  await refresh();
+  new ResizeObserver(() => { bridge.resize(document.body.scrollHeight + 32).catch(() => {}); }).observe(document.body);
+}
+start().catch(error => { status.textContent = error.message; });
+</script>
+</body>
+</html>
