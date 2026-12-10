@@ -710,7 +710,16 @@ func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synce
 	if err != nil {
 		return 0, 1, 0
 	}
+	sort.SliceStable(accts, func(i, j int) bool {
+		return accts[i].LastSyncUnix < accts[j].LastSyncUnix
+	})
+	const (
+		maxTickSyncBatch    = 10
+		tickSoftBudgetSec   = 20
+	)
 	now := s.platform.NowUnix()
+	deadline := now + tickSoftBudgetSec
+	processed := 0
 	for i := range accts {
 		if !accts[i].Enabled {
 			skipped++
@@ -724,6 +733,11 @@ func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synce
 			skipped++
 			continue
 		}
+		if processed >= maxTickSyncBatch || s.platform.NowUnix() >= deadline {
+			skipped++
+			continue
+		}
+		processed++
 		if _, err := s.SyncAccount(ctx, cfg, &accts[i]); err != nil {
 			failed++
 			continue

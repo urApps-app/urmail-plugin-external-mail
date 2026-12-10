@@ -10,7 +10,6 @@ function loadEsbuild() {
   const searchPaths = [
     rootDir,
     __dirname,
-    path.resolve(rootDir, "../../urmail/web/node_modules"),
   ];
   for (const base of searchPaths) {
     try {

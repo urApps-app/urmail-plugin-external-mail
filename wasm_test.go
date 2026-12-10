@@ -26,6 +26,77 @@ func TestWASMBuild(t *testing.T) {
 	if len(raw) < 8 || !bytes.Equal(raw[:4], []byte("\x00asm")) {
 		t.Fatalf("invalid wasm binary header: got %x", raw[:min(len(raw), 8)])
 	}
+	exports, err := parseWASMExports(raw)
+	if err != nil {
+		t.Fatalf("parse wasm exports: %v", err)
+	}
+	for _, sym := range []string{"handle_http", "on_event", "on_action", "on_tick", "on_config_changed", "on_activate", "on_deactivate"} {
+		if !exports[sym] {
+			t.Errorf("compiled wasm missing required export %q", sym)
+		}
+	}
+}
+
+func parseWASMExports(raw []byte) (map[string]bool, error) {
+	if len(raw) < 8 || !bytes.Equal(raw[:4], []byte("\x00asm")) {
+		return nil, os.ErrInvalid
+	}
+	readULEB := func(pos int) (uint32, int, bool) {
+		var val uint32
+		var shift uint
+		for pos < len(raw) && shift < 35 {
+			b := raw[pos]
+			pos++
+			val |= uint32(b&0x7f) << shift
+			if b&0x80 == 0 {
+				return val, pos, true
+			}
+			shift += 7
+		}
+		return 0, pos, false
+	}
+	exports := make(map[string]bool)
+	pos := 8
+	for pos < len(raw) {
+		secID := raw[pos]
+		pos++
+		secLen, nextPos, ok := readULEB(pos)
+		if !ok {
+			return nil, os.ErrInvalid
+		}
+		pos = nextPos
+		end := pos + int(secLen)
+		if end > len(raw) {
+			return nil, os.ErrInvalid
+		}
+		if secID == 7 {
+			count, p, ok := readULEB(pos)
+			if !ok {
+				return nil, os.ErrInvalid
+			}
+			for i := uint32(0); i < count; i++ {
+				nameLen, np, ok := readULEB(p)
+				if !ok || np+int(nameLen) > end {
+					return nil, os.ErrInvalid
+				}
+				name := string(raw[np : np+int(nameLen)])
+				p = np + int(nameLen)
+				if p >= end {
+					return nil, os.ErrInvalid
+				}
+				p++ // export kind byte
+				_, idxNext, ok := readULEB(p)
+				if !ok {
+					return nil, os.ErrInvalid
+				}
+				p = idxNext
+				exports[name] = true
+			}
+			return exports, nil
+		}
+		pos = end
+	}
+	return exports, nil
 }
 
 func TestManifestValid(t *testing.T) {
@@ -71,8 +142,8 @@ func TestManifestValid(t *testing.T) {
 	if manifest.ID != "external-mail" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "external-mail")
 	}
-	if manifest.Version != "3.0.4" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.4")
+	if manifest.Version != "3.0.5" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.5")
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")

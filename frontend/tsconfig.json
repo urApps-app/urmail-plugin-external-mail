@@ -8,15 +8,14 @@
     "skipLibCheck": true,
     "noEmit": true,
     "baseUrl": ".",
-    "typeRoots": ["../../../urmail/web/node_modules/@types"],
+    "typeRoots": ["./node_modules/@types"],
     "paths": {
-      "react": ["../../../urmail/web/node_modules/@types/react/index.d.ts"],
-      "react/*": ["../../../urmail/web/node_modules/@types/react/*"],
+      "react": ["./node_modules/@types/react/index.d.ts"],
+      "react/*": ["./node_modules/@types/react/*"],
       "@urmail/sdk": ["../../../urmail/web/packages/sdk/index.ts"],
       "@urmail/hooks": ["../../../urmail/web/packages/hooks/index.ts"],
       "@urmail/ui": ["../../../urmail/web/packages/ui/index.ts"],
-      "@urmail/i18n": ["../../../urmail/web/packages/i18n/index.ts"],
-      "@/*": ["../../../urmail/web/src/*"]
+      "@urmail/i18n": ["../../../urmail/web/packages/i18n/index.ts"]
     }
   },
   "include": ["src/**/*"]

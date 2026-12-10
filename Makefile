@@ -7,6 +7,9 @@ STAGE_DIR := dist/stage
 
 frontend:
 	mkdir -p dist
+	@if [ ! -d frontend/node_modules/esbuild ]; then \
+		npm install --prefix frontend; \
+	fi
 	$(NODE) frontend/build-esm.mjs
 
 build: frontend

@@ -762,7 +762,20 @@ function ExternalMailShellNavItem({
 export function activate(ctx: UrMailPluginContext): () => void {
   let cachedAccounts: ExternalAccount[] = [];
   let nextSyntheticUid = 900_000_000;
+  const MAX_MESSAGE_REFS = 500;
   const messageRefByUid = new Map<number, { accountId: string; externalId: string; folder: string }>();
+
+  const rememberMessageRef = (uid: number, ref: { accountId: string; externalId: string; folder: string }) => {
+    if (messageRefByUid.has(uid)) {
+      messageRefByUid.delete(uid);
+    }
+    messageRefByUid.set(uid, ref);
+    while (messageRefByUid.size > MAX_MESSAGE_REFS) {
+      const oldest = messageRefByUid.keys().next();
+      if (oldest.done) break;
+      messageRefByUid.delete(oldest.value);
+    }
+  };
 
   const registerMessageRefs = (
     msgs: Record<string, unknown>[],
@@ -778,7 +791,7 @@ export function activate(ctx: UrMailPluginContext): () => void {
         uid = ++nextSyntheticUid;
       }
       if (accountId && externalId) {
-        messageRefByUid.set(uid, { accountId, externalId, folder });
+        rememberMessageRef(uid, { accountId, externalId, folder });
       }
       const flags = Array.isArray(msg.flags) ? [...(msg.flags as string[])] : [];
       if (msg.seen === true && !flags.includes("\\Seen")) flags.push("\\Seen");

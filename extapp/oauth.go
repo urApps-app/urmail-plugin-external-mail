@@ -24,9 +24,11 @@ const (
 	defaultMSAuthURL      = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
 	defaultMSTokenURL     = "https://login.microsoftonline.com/common/oauth2/v2.0/token" //nolint:gosec // public OAuth2 endpoint
 
-	kvOAuthSecretKey = "oauth:state_secret"
-	kvOAuthAppPrefix = "oauth:app:"
-	defaultStateTTL  = int64(600)
+	kvOAuthSecretKey       = "secret:oauth:state_secret"
+	legacyOAuthSecretKey   = "oauth:state_secret"
+	kvOAuthAppPrefix       = "secret:oauth:app:"
+	legacyOAuthAppPrefix   = "oauth:app:"
+	defaultStateTTL        = int64(600)
 )
 
 // OAuthAppConfig represents a BYO Google or Microsoft OAuth app configuration.
@@ -89,6 +91,11 @@ func (m *BYOOAuthManager) stateSecret(ctx context.Context) ([]byte, error) {
 	if raw, ok, err := m.platform.KVGet(ctx, kvOAuthSecretKey); err == nil && ok && len(raw) >= 16 {
 		return raw, nil
 	}
+	if raw, ok, err := m.platform.KVGet(ctx, legacyOAuthSecretKey); err == nil && ok && len(raw) >= 16 {
+		_ = m.platform.KVPut(ctx, kvOAuthSecretKey, raw, 0)
+		_ = m.platform.KVDelete(ctx, legacyOAuthSecretKey)
+		return raw, nil
+	}
 	sec := m.platform.RandomBytes(32)
 	if len(sec) < 16 {
 		return nil, errors.New("failed to generate oauth state secret")
@@ -129,6 +136,7 @@ func (m *BYOOAuthManager) SaveApp(ctx context.Context, req OAuthAppConfig) (*OAu
 	if err := m.platform.KVPut(ctx, kvOAuthAppPrefix+prov, raw, 0); err != nil {
 		return nil, err
 	}
+	_ = m.platform.KVDelete(ctx, legacyOAuthAppPrefix+prov)
 	cp := req
 	cp.ClientSecret = ""
 	return &cp, nil
@@ -142,6 +150,14 @@ func (m *BYOOAuthManager) GetApp(ctx context.Context, provider string, cfg Plugi
 	if raw, ok, err := m.platform.KVGet(ctx, kvOAuthAppPrefix+prov); err == nil && ok && len(raw) > 0 {
 		var app OAuthAppConfig
 		if err := json.Unmarshal(raw, &app); err == nil {
+			return &app, nil
+		}
+	}
+	if raw, ok, err := m.platform.KVGet(ctx, legacyOAuthAppPrefix+prov); err == nil && ok && len(raw) > 0 {
+		var app OAuthAppConfig
+		if err := json.Unmarshal(raw, &app); err == nil {
+			_ = m.platform.KVPut(ctx, kvOAuthAppPrefix+prov, raw, 0)
+			_ = m.platform.KVDelete(ctx, legacyOAuthAppPrefix+prov)
 			return &app, nil
 		}
 	}
