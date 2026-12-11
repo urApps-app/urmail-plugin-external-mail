@@ -17,6 +17,7 @@ pack: build
 	cp manifest.json $(STAGE_DIR)/manifest.json
 	cp -R ui $(STAGE_DIR)/ui
 	cp -R i18n $(STAGE_DIR)/i18n
+	cp -R assets $(STAGE_DIR)/assets
 	$(URMAILCTL) plugin pack --dir $(STAGE_DIR) --out dist/external-mail.urplug --key $(SIGNING_KEY)
 
 clean:

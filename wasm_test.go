@@ -112,6 +112,7 @@ func TestManifestValid(t *testing.T) {
 		SchemaVersion int    `json:"schema_version"`
 		ID            string `json:"id"`
 		Version       string `json:"version"`
+		Icon          string `json:"icon"`
 		Kind          string `json:"kind"`
 		Publisher     string `json:"publisher"`
 		NavPlacement  string `json:"nav_placement"`
@@ -182,8 +183,14 @@ func TestManifestValid(t *testing.T) {
 	if manifest.Compatibility.CoreSDK != "^3.0.0" {
 		t.Errorf("compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
 	}
-	if manifest.Compatibility.TestedUpTo != "2.0.1" {
-		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.0.1")
+	if manifest.Compatibility.TestedUpTo != "2.4.0" {
+		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.4.0")
+	}
+	if manifest.Icon != "assets/icon.svg" {
+		t.Errorf("manifest.icon = %q, want %q", manifest.Icon, "assets/icon.svg")
+	}
+	if iconRaw, err := os.ReadFile(manifest.Icon); err != nil || !strings.Contains(string(iconRaw), "<svg") {
+		t.Errorf("manifest.icon %q must exist and contain an SVG element (err=%v)", manifest.Icon, err)
 	}
 	if manifest.Frontend.Entry != "" || !reflect.DeepEqual(manifest.DelegatedScop, []string{"source.mail:read", "source.mail:write", "source.mail:send"}) || !reflect.DeepEqual(manifest.Scopes, manifest.DelegatedScop) {
 		t.Fatal("source access scopes and isolated navigation must match the v5 contract")
