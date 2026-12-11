@@ -12,7 +12,7 @@ permissions:
 env:
   # Pinned urmail core ref used to build urmailctl (pack/sign). The core repository
   # must carry this tag before any extension release is cut.
-  URMAILCTL_REF: v2.0.0
+  URMAILCTL_REF: v2.0.1
 
 jobs:
   release:

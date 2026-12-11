@@ -182,8 +182,8 @@ func TestManifestValid(t *testing.T) {
 	if manifest.Compatibility.CoreSDK != "^3.0.0" {
 		t.Errorf("compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
 	}
-	if manifest.Compatibility.TestedUpTo != "2.0.0" {
-		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.0.0")
+	if manifest.Compatibility.TestedUpTo != "2.0.1" {
+		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.0.1")
 	}
 	if manifest.Frontend.Entry != "" || !reflect.DeepEqual(manifest.DelegatedScop, []string{"source.mail:read", "source.mail:write", "source.mail:send"}) || !reflect.DeepEqual(manifest.Scopes, manifest.DelegatedScop) {
 		t.Fatal("source access scopes and isolated navigation must match the v5 contract")
