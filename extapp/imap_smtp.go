@@ -285,7 +285,7 @@ func (c *IMAPSMTPClient) SendMessage(ctx context.Context, from string, sendReq S
 	if c.acct.AccessToken != "" && c.acct.Password == "" {
 		authMethod = "xoauth2"
 	}
-	rawMIME := buildRFC2822Message(from, sendReq)
+	rawMIME := buildRFC2822Message(from, sendReq, false)
 	var smtpAtts []plugingo.SMTPAttachment
 	if len(sendReq.Attachments) > 0 {
 		smtpAtts = make([]plugingo.SMTPAttachment, 0, len(sendReq.Attachments))
@@ -325,7 +325,7 @@ func (c *IMAPSMTPClient) SendMessage(ctx context.Context, from string, sendReq S
 	return nil
 }
 
-func (c *IMAPSMTPClient) SyncDelta(ctx context.Context, folder string, cursor SyncCursorState, limit int) ([]MessageSummary, SyncCursorState, error) {
+func (c *IMAPSMTPClient) SyncDelta(ctx context.Context, folder string, cursor SyncCursorState, limit int, sinceUnix int64) ([]MessageSummary, SyncCursorState, error) {
 	if folder == "" {
 		folder = "INBOX"
 	}
@@ -345,12 +345,19 @@ func (c *IMAPSMTPClient) SyncDelta(ctx context.Context, folder string, cursor Sy
 	if resp.UIDValidity != 0 && resp.UIDValidity != cursor.UIDValidity {
 		maxUID = 0
 	}
+	initialSync := cursor.LastUID == 0 && sinceUnix > 0
 	msgs := make([]MessageSummary, 0, len(resp.Messages))
 	for _, m := range resp.Messages {
 		if m.UID > maxUID {
 			maxUID = m.UID
 		}
-		msgs = append(msgs, imapMsgToSummary(folder, m))
+		sum := imapMsgToSummary(folder, m)
+		if initialSync {
+			if ts := msgSortUnix(sum); ts > 0 && ts < sinceUnix {
+				continue
+			}
+		}
+		msgs = append(msgs, sum)
 	}
 	next := SyncCursorState{
 		Folder:      folder,

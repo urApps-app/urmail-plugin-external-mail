@@ -31,7 +31,7 @@ func TestWASMBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse wasm exports: %v", err)
 	}
-	for _, sym := range []string{"handle_http", "on_source", "on_event", "on_action", "on_tick", "on_config_changed", "on_activate", "on_deactivate"} {
+	for _, sym := range []string{"handle_http", "on_source", "on_mcp_tool", "on_event", "on_action", "on_tick", "on_config_changed", "on_activate", "on_deactivate"} {
 		if !exports[sym] {
 			t.Errorf("compiled wasm missing required export %q", sym)
 		}
@@ -124,6 +124,24 @@ func TestManifestValid(t *testing.T) {
 			TestedUpTo    string `json:"tested_up_to"`
 			UIContract    *int   `json:"ui_contract"`
 		} `json:"compatibility"`
+		Providers struct {
+			Ext map[string][]struct {
+				ID          string          `json:"id"`
+				Description string          `json:"description"`
+				Risk        string          `json:"risk"`
+				InputSchema json.RawMessage `json:"input_schema"`
+			} `json:"ext"`
+		} `json:"providers"`
+		ConfigSchema struct {
+			XActions   []json.RawMessage `json:"x-actions"`
+			Properties map[string]struct {
+				Type           string   `json:"type"`
+				TitleKey       string   `json:"title_key"`
+				DescriptionKey string   `json:"description_key"`
+				Minimum        *float64 `json:"minimum"`
+				Maximum        *float64 `json:"maximum"`
+			} `json:"properties"`
+		} `json:"config_schema"`
 		Frontend struct {
 			Entry       string   `json:"entry"`
 			Stylesheets []string `json:"stylesheets"`
@@ -133,18 +151,16 @@ func TestManifestValid(t *testing.T) {
 			Textdomain string `json:"textdomain"`
 			LocalesDir string `json:"locales_dir"`
 		} `json:"i18n"`
-		UISlots        []any `json:"ui_slots"`
-		CommandActions []any `json:"command_actions"`
-		HomeWidgets    []any `json:"home_widgets"`
-		// Declarations that must stay empty: external-mail has no hooks,
-		// routes, scopes or events, so nothing may be declared for them.
-		Hooks         []json.RawMessage `json:"hooks"`
-		BackendHooks  []json.RawMessage `json:"backend_hooks"`
-		Routes        []json.RawMessage `json:"routes"`
-		Scopes        []string          `json:"scopes"`
-		DelegatedScop []string          `json:"delegated_scopes"`
-		Events        []string          `json:"events"`
-		Ticks         []struct {
+		UISlots        []any             `json:"ui_slots"`
+		CommandActions []any             `json:"command_actions"`
+		HomeWidgets    []any             `json:"home_widgets"`
+		Hooks          []json.RawMessage `json:"hooks"`
+		BackendHooks   []json.RawMessage `json:"backend_hooks"`
+		Routes         []json.RawMessage `json:"routes"`
+		Scopes         []string          `json:"scopes"`
+		DelegatedScop  []string          `json:"delegated_scopes"`
+		Events         []string          `json:"events"`
+		Ticks          []struct {
 			Name     string `json:"name"`
 			Interval string `json:"interval"`
 		} `json:"ticks"`
@@ -165,6 +181,18 @@ func TestManifestValid(t *testing.T) {
 	if manifest.Compatibility.UIContract == nil || *manifest.Compatibility.UIContract != 2 {
 		t.Errorf("compatibility.ui_contract = %v, want 2", manifest.Compatibility.UIContract)
 	}
+	if manifest.Compatibility.HostABI != "^3.1.0" {
+		t.Errorf("compatibility.host_abi = %q, want %q", manifest.Compatibility.HostABI, "^3.1.0")
+	}
+	if manifest.Compatibility.UrmailVersion != ">=2.7.0 <3.0.0" {
+		t.Errorf("compatibility.urmail_version = %q, want %q", manifest.Compatibility.UrmailVersion, ">=2.7.0 <3.0.0")
+	}
+	if manifest.Compatibility.CoreSDK != "^3.0.0" {
+		t.Errorf("compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
+	}
+	if manifest.Compatibility.TestedUpTo != "2.9.1" {
+		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.9.1")
+	}
 	if len(manifest.Hooks)+len(manifest.BackendHooks)+len(manifest.Routes)+len(manifest.Events) != 0 {
 		t.Errorf("external-mail declares no hooks/routes/events; declarations must match behaviour")
 	}
@@ -180,26 +208,57 @@ func TestManifestValid(t *testing.T) {
 	if manifest.Publisher != "urmail-official" {
 		t.Errorf("manifest.publisher = %q, want %q", manifest.Publisher, "urmail-official")
 	}
-	if manifest.Compatibility.CoreSDK != "^3.0.0" {
-		t.Errorf("compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
-	}
-	if manifest.Compatibility.TestedUpTo != "2.4.0" {
-		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.4.0")
-	}
 	if manifest.Icon != "assets/icon.svg" {
 		t.Errorf("manifest.icon = %q, want %q", manifest.Icon, "assets/icon.svg")
 	}
 	if iconRaw, err := os.ReadFile(manifest.Icon); err != nil || !strings.Contains(string(iconRaw), "<svg") {
 		t.Errorf("manifest.icon %q must exist and contain an SVG element (err=%v)", manifest.Icon, err)
 	}
-	if manifest.Frontend.Entry != "" || !reflect.DeepEqual(manifest.DelegatedScop, []string{"source.mail:read", "source.mail:write", "source.mail:send"}) || !reflect.DeepEqual(manifest.Scopes, manifest.DelegatedScop) {
-		t.Fatal("source access scopes and isolated navigation must match the v5 contract")
+	wantScopes := []string{"source.mail:read", "source.mail:write", "source.mail:send", "mcp.tool:expose"}
+	if manifest.Frontend.Entry != "" || !reflect.DeepEqual(manifest.DelegatedScop, wantScopes) || !reflect.DeepEqual(manifest.Scopes, wantScopes) {
+		t.Fatalf("scopes=%v delegated_scopes=%v, want %v", manifest.Scopes, manifest.DelegatedScop, wantScopes)
 	}
 	if manifest.I18n.Textdomain != "plugin:external-mail" || manifest.I18n.LocalesDir != "i18n" {
 		t.Errorf("i18n = %+v, want textdomain=plugin:external-mail locales_dir=i18n", manifest.I18n)
 	}
 	if manifest.NavPlacement != "" || len(manifest.UISlots) > 0 || len(manifest.CommandActions) > 0 || len(manifest.HomeWidgets) > 0 {
-		t.Errorf("deprecated v3 fields must be removed in manifest v4")
+		t.Errorf("deprecated v3 fields must be removed in manifest v5")
+	}
+	if len(manifest.ConfigSchema.XActions) != 0 {
+		t.Errorf("duplicate root config_schema.x-actions must be omitted (section x-actions already declares sync_now)")
+	}
+	for prop, def := range manifest.ConfigSchema.Properties {
+		if def.TitleKey == "" || def.DescriptionKey == "" {
+			t.Errorf("config_schema.properties.%s must declare explicit title_key and description_key", prop)
+		}
+		if def.Type == "integer" && (def.Minimum == nil || def.Maximum == nil) {
+			t.Errorf("integer config_schema.properties.%s must declare minimum and maximum bounds", prop)
+		}
+	}
+
+	mcpTools := manifest.Providers.Ext["mcp.tool@1"]
+	wantTools := map[string]string{
+		"list_accounts":  "read",
+		"list_messages":  "read",
+		"read_message":   "read",
+		"send_message":   "write",
+		"delete_message": "destructive",
+	}
+	if len(mcpTools) != len(wantTools) {
+		t.Fatalf("mcp.tool@1 count = %d, want %d", len(mcpTools), len(wantTools))
+	}
+	for _, tool := range mcpTools {
+		wantRisk, ok := wantTools[tool.ID]
+		if !ok {
+			t.Errorf("unexpected mcp.tool@1 tool %q", tool.ID)
+			continue
+		}
+		if tool.Risk != wantRisk {
+			t.Errorf("mcp tool %q risk = %q, want %q", tool.ID, tool.Risk, wantRisk)
+		}
+		if strings.TrimSpace(tool.Description) == "" || len(tool.InputSchema) == 0 {
+			t.Errorf("mcp tool %q must have non-empty description and input_schema", tool.ID)
+		}
 	}
 }
 
@@ -208,38 +267,51 @@ func TestIsolatedAccountManagementPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, feature := range []string{"plugin-ui-sdk.js", "createPluginUIBridge", "oauth.authorize", "accounts/test"} {
-		if !strings.Contains(string(raw), feature) {
+	text := string(raw)
+	for _, feature := range []string{
+		"plugin-ui-sdk.js",
+		"createPluginUIBridge",
+		"oauth.authorize",
+		"accounts/test",
+		"urmail-ui-ready",
+		"onThemeChanged",
+		"starttls",
+	} {
+		if !strings.Contains(text, feature) {
 			t.Errorf("missing account feature %s", feature)
+		}
+	}
+	for _, forbidden := range []string{"--um-ground", "--um-ink", "overflow-x: hidden", "overflow-x:hidden"} {
+		if strings.Contains(text, forbidden) {
+			t.Errorf("ui/accounts.html must not contain %q", forbidden)
 		}
 	}
 }
 
 func TestI18nCatalogsMatch(t *testing.T) {
-	enRaw, err := os.ReadFile(filepath.Join("i18n", "en.json"))
-	if err != nil {
-		t.Fatalf("read i18n/en.json: %v", err)
-	}
-	var enMap map[string]string
-	if err := json.Unmarshal(enRaw, &enMap); err != nil {
-		t.Fatalf("parse i18n/en.json: %v", err)
-	}
-	if len(enMap) == 0 {
-		t.Fatal("i18n/en.json must not be empty")
+	loadCatalog := func(path string) map[string]string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var m map[string]string
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		if len(m) == 0 {
+			t.Fatalf("%s must not be empty", path)
+		}
+		for k, v := range m {
+			if strings.TrimSpace(v) == "" {
+				t.Errorf("%s key %q has empty value", path, k)
+			}
+		}
+		return m
 	}
 
-	zhPath := filepath.Join("i18n", "zh-CN.json")
-	zhRaw, err := os.ReadFile(zhPath)
-	if os.IsNotExist(err) {
-		return
-	}
-	if err != nil {
-		t.Fatalf("read i18n/zh-CN.json: %v", err)
-	}
-	var zhMap map[string]string
-	if err := json.Unmarshal(zhRaw, &zhMap); err != nil {
-		t.Fatalf("parse i18n/zh-CN.json: %v", err)
-	}
+	enMap := loadCatalog(filepath.Join("i18n", "en.json"))
+	zhMap := loadCatalog(filepath.Join("i18n", "zh-CN.json"))
 
 	enKeys := make(map[string]struct{}, len(enMap))
 	for k := range enMap {
@@ -259,6 +331,71 @@ func TestI18nCatalogsMatch(t *testing.T) {
 			if _, ok := enKeys[k]; !ok {
 				t.Errorf("key %q present in zh-CN.json but missing in en.json", k)
 			}
+		}
+	}
+
+	// Required plugin metadata keys.
+	for _, reqKey := range []string{
+		"plugin.external-mail.name",
+		"plugin.external-mail.description",
+		"plugin.external-mail.readme",
+	} {
+		if _, ok := enMap[reqKey]; !ok {
+			t.Errorf("missing required metadata i18n key %q", reqKey)
+		}
+	}
+
+	// Every config_schema property title_key / description_key and section title_key must exist.
+	manifestRaw, err := os.ReadFile("manifest.json")
+	if err != nil {
+		t.Fatalf("read manifest.json: %v", err)
+	}
+	var m struct {
+		ConfigSchema struct {
+			Sections []struct {
+				TitleKey string `json:"title_key"`
+			} `json:"x-sections"`
+			Properties map[string]struct {
+				TitleKey       string `json:"title_key"`
+				DescriptionKey string `json:"description_key"`
+			} `json:"properties"`
+		} `json:"config_schema"`
+	}
+	if err := json.Unmarshal(manifestRaw, &m); err != nil {
+		t.Fatalf("parse manifest.json: %v", err)
+	}
+	for _, sec := range m.ConfigSchema.Sections {
+		if sec.TitleKey != "" {
+			if _, ok := enMap[sec.TitleKey]; !ok {
+				t.Errorf("manifest section title_key %q missing in i18n/en.json", sec.TitleKey)
+			}
+		}
+	}
+	for prop, def := range m.ConfigSchema.Properties {
+		for _, k := range []string{
+			def.TitleKey,
+			def.DescriptionKey,
+			"plugin.external-mail.config." + prop + ".title",
+			"plugin.external-mail.config." + prop + ".description",
+		} {
+			if _, ok := enMap[k]; !ok {
+				t.Errorf("config_schema property %q key %q missing in i18n/en.json", prop, k)
+			}
+		}
+	}
+
+	// Every static key referenced in ui/accounts.html must exist in both catalogs.
+	uiRaw, err := os.ReadFile(filepath.Join("ui", "accounts.html"))
+	if err != nil {
+		t.Fatalf("read ui/accounts.html: %v", err)
+	}
+	uiKeyRE := regexp.MustCompile(`plugin\.external[_-]mail\.[a-z0-9_.]+`)
+	for _, key := range uiKeyRE.FindAllString(string(uiRaw), -1) {
+		if _, ok := enMap[key]; !ok {
+			t.Errorf("ui/accounts.html references i18n key %q missing in i18n/en.json", key)
+		}
+		if _, ok := zhMap[key]; !ok {
+			t.Errorf("ui/accounts.html references i18n key %q missing in i18n/zh-CN.json", key)
 		}
 	}
 }

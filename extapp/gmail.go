@@ -484,7 +484,7 @@ func (g *GmailClient) DeleteMessages(ctx context.Context, ids []string) error {
 }
 
 func (g *GmailClient) SendMessage(ctx context.Context, from string, req SendMessageRequest) (string, error) {
-	rawMIME := buildRFC2822Message(from, req)
+	rawMIME := buildRFC2822Message(from, req, true)
 	payload := map[string]string{
 		"raw": base64.RawURLEncoding.EncodeToString(rawMIME),
 	}
@@ -497,66 +497,131 @@ func (g *GmailClient) SendMessage(ctx context.Context, from string, req SendMess
 	return resp.ID, nil
 }
 
-func (g *GmailClient) SyncDelta(ctx context.Context, folder, startHistoryID string, limit int) (msgs []MessageSummary, deletedIDs []string, nextHistoryID string, err error) {
+func (g *GmailClient) initialSync(ctx context.Context, folder string, limit int, sinceUnix int64) ([]MessageSummary, []string, string, bool, error) {
+	query := ""
+	if sinceUnix > 0 {
+		query = fmt.Sprintf("after:%d", sinceUnix)
+	}
+	list, _, err := g.ListMessages(ctx, folder, query, "", limit)
+	if err != nil {
+		return nil, nil, "", false, err
+	}
+	var prof struct {
+		HistoryID string `json:"historyId"`
+	}
+	_ = g.doJSON(ctx, http.MethodGet, "/users/me/profile", nil, &prof)
+	return list, nil, prof.HistoryID, true, nil
+}
+
+func (g *GmailClient) SyncDelta(ctx context.Context, folder, startHistoryID string, limit int, sinceUnix int64) (msgs []MessageSummary, deletedIDs []string, nextHistoryID string, fullResync bool, err error) {
 	if folder == "" {
 		folder = "INBOX"
 	}
 	if startHistoryID == "" {
-		// Initial sync: fetch recent messages and use the profile's historyId.
-		list, _, err := g.ListMessages(ctx, folder, "", "", limit)
-		if err != nil {
-			return nil, nil, "", err
-		}
-		var prof struct {
-			HistoryID string `json:"historyId"`
-		}
-		_ = g.doJSON(ctx, http.MethodGet, "/users/me/profile", nil, &prof)
-		return list, nil, prof.HistoryID, nil
+		return g.initialSync(ctx, folder, limit, sinceUnix)
 	}
 
-	q := url.Values{}
-	q.Set("startHistoryId", startHistoryID)
-	if limit > 0 {
-		q.Set("maxResults", strconv.Itoa(limit))
+	const maxHistoryPages = 20
+	state := make(map[string]string) // id -> "upsert" | "delete"
+	var order []string
+	recordState := func(id, action string) {
+		if id == "" {
+			return
+		}
+		if _, seen := state[id]; !seen {
+			order = append(order, id)
+		}
+		state[id] = action
 	}
-	var histResp struct {
-		History []struct {
-			MessagesAdded []struct {
-				Message gmailMessage `json:"message"`
-			} `json:"messagesAdded"`
-			MessagesDeleted []struct {
-				Message gmailMessage `json:"message"`
-			} `json:"messagesDeleted"`
-		} `json:"history"`
-		HistoryID string `json:"historyId"`
-	}
-	if err := g.doJSON(ctx, http.MethodGet, "/users/me/history?"+q.Encode(), nil, &histResp); err != nil {
-		return nil, nil, "", err
-	}
-	seenUpsert := make(map[string]struct{})
-	var addedIDs []string
-	for _, h := range histResp.History {
-		for _, added := range h.MessagesAdded {
-			if _, ok := seenUpsert[added.Message.ID]; ok {
-				continue
+
+	pageToken := ""
+	nextHistoryID = startHistoryID
+	for page := 0; page < maxHistoryPages; page++ {
+		q := url.Values{}
+		q.Set("startHistoryId", startHistoryID)
+		q.Set("labelId", folder)
+		if limit > 0 {
+			q.Set("maxResults", strconv.Itoa(limit))
+		}
+		if pageToken != "" {
+			q.Set("pageToken", pageToken)
+		}
+		var histResp struct {
+			History []struct {
+				MessagesAdded []struct {
+					Message gmailMessage `json:"message"`
+				} `json:"messagesAdded"`
+				MessagesDeleted []struct {
+					Message gmailMessage `json:"message"`
+				} `json:"messagesDeleted"`
+				LabelsAdded []struct {
+					Message  gmailMessage `json:"message"`
+					LabelIDs []string     `json:"labelIds"`
+				} `json:"labelsAdded"`
+				LabelsRemoved []struct {
+					Message  gmailMessage `json:"message"`
+					LabelIDs []string     `json:"labelIds"`
+				} `json:"labelsRemoved"`
+			} `json:"history"`
+			HistoryID     string `json:"historyId"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		if err := g.doJSON(ctx, http.MethodGet, "/users/me/history?"+q.Encode(), nil, &histResp); err != nil {
+			// Gmail returns 404 when startHistoryId is expired (~7 days). Reset cursor and do a full resync.
+			if strings.Contains(err.Error(), "gmail api status 404") {
+				return g.initialSync(ctx, folder, limit, sinceUnix)
 			}
-			seenUpsert[added.Message.ID] = struct{}{}
-			addedIDs = append(addedIDs, added.Message.ID)
+			return nil, nil, "", false, err
 		}
-		for _, del := range h.MessagesDeleted {
-			deletedIDs = append(deletedIDs, del.Message.ID)
+		if histResp.HistoryID != "" {
+			nextHistoryID = histResp.HistoryID
+		}
+		for _, h := range histResp.History {
+			for _, added := range h.MessagesAdded {
+				recordState(added.Message.ID, "upsert")
+			}
+			for _, del := range h.MessagesDeleted {
+				recordState(del.Message.ID, "delete")
+			}
+			for _, la := range h.LabelsAdded {
+				recordState(la.Message.ID, "upsert")
+			}
+			for _, lr := range h.LabelsRemoved {
+				removedFolder := false
+				for _, lbl := range lr.LabelIDs {
+					if strings.EqualFold(lbl, folder) {
+						removedFolder = true
+						break
+					}
+				}
+				if removedFolder {
+					recordState(lr.Message.ID, "delete")
+				} else {
+					recordState(lr.Message.ID, "upsert")
+				}
+			}
+		}
+		if histResp.NextPageToken == "" {
+			break
+		}
+		pageToken = histResp.NextPageToken
+	}
+
+	var upsertIDs []string
+	for _, id := range order {
+		switch state[id] {
+		case "upsert":
+			upsertIDs = append(upsertIDs, id)
+		case "delete":
+			deletedIDs = append(deletedIDs, id)
 		}
 	}
-	if len(addedIDs) > 0 {
-		if fetched, err := g.fetchMetadataList(ctx, addedIDs); err == nil {
+	if len(upsertIDs) > 0 {
+		if fetched, err := g.fetchMetadataList(ctx, upsertIDs); err == nil {
 			msgs = append(msgs, fetched...)
 		}
 	}
-	nextHistoryID = histResp.HistoryID
-	if nextHistoryID == "" {
-		nextHistoryID = startHistoryID
-	}
-	return msgs, deletedIDs, nextHistoryID, nil
+	return msgs, deletedIDs, nextHistoryID, false, nil
 }
 
 func gmailToSummary(gm gmailMessage) MessageSummary {

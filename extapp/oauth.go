@@ -148,6 +148,37 @@ func (m *BYOOAuthManager) GetApp(ctx context.Context, provider string, cfg Plugi
 	if prov == "" {
 		return nil, fmt.Errorf("unsupported oauth provider %q", provider)
 	}
+	// Prefer admin config_schema values when configured, so stale legacy KV
+	// entries cannot permanently shadow console configuration changes.
+	switch prov {
+	case ProviderGmail:
+		if strings.TrimSpace(cfg.GoogleClientID) != "" {
+			if !cfg.GoogleEnabled {
+				return nil, errors.New("oauth app not configured or disabled")
+			}
+			return &OAuthAppConfig{
+				Provider:     ProviderGmail,
+				ClientID:     strings.TrimSpace(cfg.GoogleClientID),
+				ClientSecret: cfg.GoogleClientSecret,
+				RedirectURI:  strings.TrimSpace(cfg.GoogleRedirectURI),
+				Enabled:      true,
+			}, nil
+		}
+	case ProviderMSGraph:
+		if strings.TrimSpace(cfg.MSGraphClientID) != "" {
+			if !cfg.MSGraphEnabled {
+				return nil, errors.New("oauth app not configured or disabled")
+			}
+			return &OAuthAppConfig{
+				Provider:     ProviderMSGraph,
+				ClientID:     strings.TrimSpace(cfg.MSGraphClientID),
+				ClientSecret: cfg.MSGraphClientSecret,
+				RedirectURI:  strings.TrimSpace(cfg.MSGraphRedirectURI),
+				Enabled:      true,
+			}, nil
+		}
+	}
+	// Fallback to legacy KV entries when admin config_schema has not configured this provider.
 	if raw, ok, err := m.platform.KVGet(ctx, kvOAuthAppPrefix+prov); err == nil && ok && len(raw) > 0 {
 		var app OAuthAppConfig
 		if err := json.Unmarshal(raw, &app); err == nil {
@@ -160,29 +191,6 @@ func (m *BYOOAuthManager) GetApp(ctx context.Context, provider string, cfg Plugi
 			_ = m.platform.KVPut(ctx, kvOAuthAppPrefix+prov, raw, 0)
 			_ = m.platform.KVDelete(ctx, legacyOAuthAppPrefix+prov)
 			return &app, nil
-		}
-	}
-	// Fallback to plugin config schema values.
-	switch prov {
-	case ProviderGmail:
-		if cfg.GoogleEnabled && cfg.GoogleClientID != "" {
-			return &OAuthAppConfig{
-				Provider:     ProviderGmail,
-				ClientID:     cfg.GoogleClientID,
-				ClientSecret: cfg.GoogleClientSecret,
-				RedirectURI:  cfg.GoogleRedirectURI,
-				Enabled:      true,
-			}, nil
-		}
-	case ProviderMSGraph:
-		if cfg.MSGraphEnabled && cfg.MSGraphClientID != "" {
-			return &OAuthAppConfig{
-				Provider:     ProviderMSGraph,
-				ClientID:     cfg.MSGraphClientID,
-				ClientSecret: cfg.MSGraphClientSecret,
-				RedirectURI:  cfg.MSGraphRedirectURI,
-				Enabled:      true,
-			}, nil
 		}
 	}
 	return nil, errors.New("oauth app not configured or disabled")

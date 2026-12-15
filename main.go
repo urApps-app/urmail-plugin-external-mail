@@ -253,3 +253,21 @@ func onSource() (rc int32) {
 	}
 	return plugingo.OutputJSON(app.OnSource(context.Background(), req))
 }
+
+//go:wasmexport on_mcp_tool
+func onMCPTool() (rc int32) {
+	defer func() {
+		if recover() != nil {
+			rc = plugingo.OutputJSON(plugingo.ProviderResponse{Error: "INTERNAL_ERROR"})
+		}
+	}()
+	var req plugingo.ProviderRequest
+	if err := plugingo.InputJSON(&req); err != nil {
+		return plugingo.OutputJSON(plugingo.ProviderResponse{Error: "INVALID_PARAMS"})
+	}
+	app, err := getPlugin()
+	if err != nil {
+		return plugingo.OutputJSON(plugingo.ProviderResponse{Error: "SOURCE_UNAVAILABLE"})
+	}
+	return plugingo.OutputJSON(app.OnMCPTool(context.Background(), req))
+}

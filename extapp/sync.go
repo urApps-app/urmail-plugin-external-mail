@@ -563,6 +563,11 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 
 	folders := collectSyncFolders(acct.SyncFolders)
 	maxIndexed := cfg.EffectiveMaxIndexedMessagesPerFolder()
+	windowDays := cfg.EffectiveSyncWindowDays(acct)
+	sinceUnix := s.platform.NowUnix() - int64(windowDays)*86400
+	if sinceUnix < 0 {
+		sinceUnix = 0
+	}
 	totalSynced := 0
 
 	for _, folder := range folders {
@@ -572,16 +577,17 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 		}
 
 		var (
-			newMsgs   []MessageSummary
-			deletedID []string
-			nextCur   SyncCursorState
-			syncErr   error
+			newMsgs    []MessageSummary
+			deletedID  []string
+			nextCur    SyncCursorState
+			fullResync bool
+			syncErr    error
 		)
 		switch acct.Provider {
 		case ProviderGmail:
 			gc := NewGmailClient(s.platform, "", acct.AccessToken)
 			var nextHist string
-			newMsgs, deletedID, nextHist, syncErr = gc.SyncDelta(ctx, folder, cur.Cursor, 50)
+			newMsgs, deletedID, nextHist, fullResync, syncErr = gc.SyncDelta(ctx, folder, cur.Cursor, 50, sinceUnix)
 			nextCur = SyncCursorState{Folder: folder, Cursor: nextHist, UpdatedUnix: s.platform.NowUnix()}
 		case ProviderMSGraph:
 			mc := NewMSGraphClient(s.platform, "", acct.AccessToken)
@@ -590,11 +596,11 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 				msFolder = "Inbox"
 			}
 			var nextLink string
-			newMsgs, deletedID, nextLink, syncErr = mc.SyncDelta(ctx, msFolder, cur.Cursor, 50)
+			newMsgs, deletedID, nextLink, syncErr = mc.SyncDelta(ctx, msFolder, cur.Cursor, 50, sinceUnix)
 			nextCur = SyncCursorState{Folder: folder, Cursor: nextLink, UpdatedUnix: s.platform.NowUnix()}
 		case ProviderGenericIMAPSMTP:
 			ic := NewIMAPSMTPClient(s.platform, *acct)
-			newMsgs, nextCur, syncErr = ic.SyncDelta(ctx, folder, cur, 50)
+			newMsgs, nextCur, syncErr = ic.SyncDelta(ctx, folder, cur, 50, sinceUnix)
 		default:
 			return 0, fmt.Errorf("unsupported provider %q", acct.Provider)
 		}
@@ -604,8 +610,11 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 			return totalSynced, syncErr
 		}
 
-		// Merge into indexed summaries in KV.
-		existing := s.loadIndexedMessages(ctx, acct.MailboxID, acct.ID, folder)
+		// Merge into indexed summaries in KV (replace on full resync).
+		var existing []MessageSummary
+		if !fullResync {
+			existing = s.loadIndexedMessages(ctx, acct.MailboxID, acct.ID, folder)
+		}
 		byID := make(map[string]MessageSummary, len(existing)+len(newMsgs))
 		for _, m := range existing {
 			byID[m.ProviderNativeID] = m
@@ -700,6 +709,10 @@ func isAuthError(err error) bool {
 		"401 unauthorized",
 		"403 forbidden",
 		"invalid_grant",
+		"invalid_token",
+		"oauth token exchange failed (400)",
+		"oauth token exchange failed (401)",
+		"token has been expired or revoked",
 		"authenticationfailed",
 		"login failed",
 		"invalid credentials",
@@ -709,6 +722,24 @@ func isAuthError(err error) bool {
 		}
 	}
 	return false
+}
+
+func (s *StoreAndSync) AccountUnreadCount(ctx context.Context, mailboxID int64, accountID string) int {
+	if cachedFolders, ok := s.GetCachedFolders(ctx, mailboxID, accountID); ok {
+		for _, f := range cachedFolders {
+			if (f.SpecialUse == `\Inbox` || strings.EqualFold(f.ID, "INBOX")) && f.UnreadCount > 0 {
+				return f.UnreadCount
+			}
+		}
+	}
+	cached := s.loadIndexedMessages(ctx, mailboxID, accountID, "INBOX")
+	unread := 0
+	for _, m := range cached {
+		if !m.Read {
+			unread++
+		}
+	}
+	return unread
 }
 
 func (s *StoreAndSync) loadIndexedMessages(ctx context.Context, mailboxID int64, accountID, folder string) []MessageSummary {

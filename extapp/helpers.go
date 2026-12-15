@@ -2,8 +2,10 @@ package extapp
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"mime"
@@ -68,7 +70,40 @@ func parseAddressList(raw string) []Address {
 	return out
 }
 
-func buildRFC2822Message(from string, req SendMessageRequest) []byte {
+func randomBoundary(prefix string) string {
+	var raw [12]byte
+	if _, err := rand.Read(raw[:]); err == nil {
+		return prefix + "_" + hex.EncodeToString(raw[:])
+	}
+	return fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
+}
+
+func wrapBase6476(s string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
+			return -1
+		}
+		return r
+	}, s)
+	if len(cleaned) <= 76 {
+		return cleaned
+	}
+	var b strings.Builder
+	b.Grow(len(cleaned) + (len(cleaned)/76)*2)
+	for i := 0; i < len(cleaned); i += 76 {
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		end := i + 76
+		if end > len(cleaned) {
+			end = len(cleaned)
+		}
+		b.WriteString(cleaned[i:end])
+	}
+	return b.String()
+}
+
+func buildRFC2822Message(from string, req SendMessageRequest, includeBcc bool) []byte {
 	var b strings.Builder
 	b.WriteString("From: " + sanitizeHeaderValue(from) + "\r\n")
 	if len(req.To) > 0 {
@@ -76,6 +111,9 @@ func buildRFC2822Message(from string, req SendMessageRequest) []byte {
 	}
 	if len(req.Cc) > 0 {
 		b.WriteString("Cc: " + sanitizeHeaderValue(strings.Join(req.Cc, ", ")) + "\r\n")
+	}
+	if includeBcc && len(req.Bcc) > 0 {
+		b.WriteString("Bcc: " + sanitizeHeaderValue(strings.Join(req.Bcc, ", ")) + "\r\n")
 	}
 	b.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", sanitizeHeaderValue(req.Subject)) + "\r\n")
 	if strings.TrimSpace(req.InReplyTo) != "" {
@@ -89,7 +127,7 @@ func buildRFC2822Message(from string, req SendMessageRequest) []byte {
 		return []byte(b.String())
 	}
 
-	mixedBoundary := "urmail_ext_mixed_boundary"
+	mixedBoundary := randomBoundary("urmail_ext_mixed")
 	b.WriteString("Content-Type: multipart/mixed; boundary=\"" + mixedBoundary + "\"\r\n\r\n")
 	b.WriteString("--" + mixedBoundary + "\r\n")
 	writeRFC2822Body(&b, req.TextBody, req.HTMLBody)
@@ -107,7 +145,7 @@ func buildRFC2822Message(from string, req SendMessageRequest) []byte {
 		b.WriteString("Content-Type: " + sanitizeHeaderValue(ct) + "; name=\"" + strings.ReplaceAll(filename, `"`, "") + "\"\r\n")
 		b.WriteString("Content-Disposition: attachment; filename=\"" + strings.ReplaceAll(filename, `"`, "") + "\"\r\n")
 		b.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
-		b.WriteString(strings.TrimSpace(att.ContentB64) + "\r\n")
+		b.WriteString(wrapBase6476(att.ContentB64) + "\r\n")
 	}
 	b.WriteString("--" + mixedBoundary + "--\r\n")
 	return []byte(b.String())
@@ -115,21 +153,21 @@ func buildRFC2822Message(from string, req SendMessageRequest) []byte {
 
 func writeRFC2822Body(b *strings.Builder, textBody, htmlBody string) {
 	if htmlBody != "" && textBody != "" {
-		boundary := "urmail_ext_alt_boundary"
+		boundary := randomBoundary("urmail_ext_alt")
 		b.WriteString("Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n")
 		b.WriteString("--" + boundary + "\r\n")
 		b.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-		b.WriteString(base64.StdEncoding.EncodeToString([]byte(textBody)) + "\r\n")
+		b.WriteString(wrapBase6476(base64.StdEncoding.EncodeToString([]byte(textBody))) + "\r\n")
 		b.WriteString("--" + boundary + "\r\n")
 		b.WriteString("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-		b.WriteString(base64.StdEncoding.EncodeToString([]byte(htmlBody)) + "\r\n")
+		b.WriteString(wrapBase6476(base64.StdEncoding.EncodeToString([]byte(htmlBody))) + "\r\n")
 		b.WriteString("--" + boundary + "--\r\n")
 	} else if htmlBody != "" {
 		b.WriteString("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-		b.WriteString(base64.StdEncoding.EncodeToString([]byte(htmlBody)) + "\r\n")
+		b.WriteString(wrapBase6476(base64.StdEncoding.EncodeToString([]byte(htmlBody))) + "\r\n")
 	} else {
 		b.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-		b.WriteString(base64.StdEncoding.EncodeToString([]byte(textBody)) + "\r\n")
+		b.WriteString(wrapBase6476(base64.StdEncoding.EncodeToString([]byte(textBody))) + "\r\n")
 	}
 }
 

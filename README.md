@@ -1,18 +1,22 @@
 # urMail External Mail Sync Plugin (`external-mail`)
 
-Official urMail WASM plugin (`.urplug`) for connecting and synchronizing external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.
+Official urMail WASM plugin (`.urplug`) for connecting and synchronizing external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, unified inbox aggregation, and MCP tool exposure.
 
-Current version: **4.0.4**
+Current version: **4.1.0**
 
 ## Contract
 
 | Item | Value |
 | --- | --- |
+| `compatibility.host_abi` | `^3.1.0` |
+| `compatibility.urmail_version` | `>=2.7.0 <3.0.0` |
+| `compatibility.tested_up_to` | `2.9.1` |
 | `compatibility.ui_contract` | `2` |
 | Host capabilities | `core:api@1`, `core:kv@1`, `net:http@1`, `net:imap_smtp@1` |
 | Outbound hosts (`allowed_hosts`) | `*` — IMAP/SMTP hosts are user supplied, so the admin must approve the effective hosts; Gmail/Graph traffic only targets `gmail.googleapis.com`, `oauth2.googleapis.com`, `graph.microsoft.com`, `login.microsoftonline.com` |
 | Backend hooks | none (no hook can block or alter core mail flow) |
 | Mail source | `source.mail@1`, provider ID `external-mail` |
+| MCP tools | `mcp.tool@1` (`on_mcp_tool`, scope `mcp.tool:expose`): `list_accounts` (`read`), `list_messages` (`read`), `read_message` (`read`), `send_message` (`write`), `delete_message` (`destructive`) |
 | Account management | Settings and the app directory open the same sandboxed `ui/accounts.html` using the host bridge. Existing account IDs, credential storage and callback URLs are retained. |
 | Ticks / actions | `sync_external_mail` (every 5m), `sync_now`; source read consent is checked before synchronization. |
 
@@ -28,6 +32,18 @@ The host supplies the authenticated mailbox ID in each request envelope. The sel
 | `mark_read`, `mark_starred`, `delete` | Array of native message `ids` and a boolean `read` or `starred` when applicable | `source.mail:write` |
 | `send` | Recipients in `to`, optional `cc` and `bcc`, `subject`, `text_body` or `html_body`; attachments use `content_b64` | `source.mail:send` |
 
+### MCP tools (`mcp.tool@1`)
+
+When enabled for a member mailbox with `mcp.tool:expose` and `source.mail:*` consent, `external-mail` exposes the following tools to `urmail-mcp` through the core `core:app_tools@1` broker:
+
+| Tool | Risk | Description |
+| --- | --- | --- |
+| `external-mail.list_accounts` | `read` | List linked external mail accounts for the current mailbox |
+| `external-mail.list_messages` | `read` | List or search messages in a linked external account folder |
+| `external-mail.read_message` | `read` | Read full headers, body, and attachment metadata for a message |
+| `external-mail.send_message` | `write` | Send an email from a linked external account |
+| `external-mail.delete_message` | `destructive` | Delete or move to trash one or more messages in a linked external account |
+
 ## Requirements
 
 - Go 1.26+ (see `go.mod`)
@@ -37,8 +53,11 @@ The host supplies the authenticated mailbox ID in each request envelope. The sel
 ## Development
 
 ```bash
-# Run unit tests and WASM build/manifest/i18n checks
-make test
+# Run unit tests (with race detector) and WASM build/manifest/i18n checks
+go test -count=1 -race -v ./...
+
+# Vet WASM target
+GOOS=wasip1 GOARCH=wasm go vet ./...
 
 # Build plugin.wasm (GOOS=wasip1 GOARCH=wasm)
 make build

@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "external-mail",
   "name": "External Mail Sync",
-  "version": "4.0.4",
+  "version": "4.1.0",
   "icon": "assets/icon.svg",
   "publisher": "urmail-official",
   "description": "Connect and synchronize external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, and unified inbox aggregation.",
@@ -13,21 +13,188 @@
   },
   "license": "AGPL-3.0",
   "compatibility": {
-    "host_abi": "^3.0.0",
+    "host_abi": "^3.1.0",
     "host_api": "^1.0.0",
     "core_sdk": "^3.0.0",
-    "urmail_version": ">=2.0.0 <3.0.0",
-    "tested_up_to": "2.4.0",
+    "urmail_version": ">=2.7.0 <3.0.0",
+    "tested_up_to": "2.9.1",
     "ui_contract": 2
   },
   "providers": {
-    "nav": [{"id":"accounts","label_key":"plugin.external_mail.ui.manage_accounts","page":"ui/accounts.html","icon":"mail"}],
-    "sources": [{"kind":"mail","id":"external-mail"}],
-    "ui_actions": [{"point":"settings.tabs","id":"accounts-settings","label_key":"plugin.external_mail.ui.manage_accounts","page":"ui/accounts.html"}]
+    "nav": [
+      {
+        "id": "accounts",
+        "label_key": "plugin.external_mail.ui.manage_accounts",
+        "page": "ui/accounts.html",
+        "icon": "mail"
+      }
+    ],
+    "sources": [
+      {
+        "kind": "mail",
+        "id": "external-mail"
+      }
+    ],
+    "ui_actions": [
+      {
+        "point": "settings.tabs",
+        "id": "accounts-settings",
+        "label_key": "plugin.external_mail.ui.manage_accounts",
+        "page": "ui/accounts.html"
+      }
+    ],
+    "ext": {
+      "mcp.tool@1": [
+        {
+          "id": "list_accounts",
+          "description": "List linked external mail accounts (Gmail, Outlook/M365, IMAP/SMTP) for the current mailbox.",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "risk": "read"
+        },
+        {
+          "id": "list_messages",
+          "description": "List or search messages in a linked external mail account folder.",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["account_id"],
+            "properties": {
+              "account_id": {
+                "type": "string",
+                "description": "Opaque linked external account ID from list_accounts."
+              },
+              "folder": {
+                "type": "string",
+                "description": "Folder or label ID (defaults to INBOX)."
+              },
+              "query": {
+                "type": "string",
+                "description": "Optional search query."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Pagination cursor from a previous list_messages call."
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "description": "Maximum number of messages to return (default 20)."
+              }
+            }
+          },
+          "risk": "read"
+        },
+        {
+          "id": "read_message",
+          "description": "Read the full headers, body, and attachment metadata of a message in a linked external mail account.",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["account_id", "message_id"],
+            "properties": {
+              "account_id": {
+                "type": "string",
+                "description": "Opaque linked external account ID."
+              },
+              "message_id": {
+                "type": "string",
+                "description": "Provider-native message ID from list_messages."
+              }
+            }
+          },
+          "risk": "read"
+        },
+        {
+          "id": "send_message",
+          "description": "Send an email from a linked external mail account.",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["account_id", "to", "subject"],
+            "properties": {
+              "account_id": {
+                "type": "string",
+                "description": "Opaque linked external account ID."
+              },
+              "to": {
+                "type": "array",
+                "items": { "type": "string" },
+                "minItems": 1,
+                "description": "Recipient email addresses."
+              },
+              "cc": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Optional CC recipient email addresses."
+              },
+              "bcc": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Optional BCC recipient email addresses."
+              },
+              "subject": {
+                "type": "string",
+                "description": "Email subject line."
+              },
+              "text_body": {
+                "type": "string",
+                "description": "Plain-text message body."
+              },
+              "html_body": {
+                "type": "string",
+                "description": "Optional HTML message body."
+              },
+              "in_reply_to": {
+                "type": "string",
+                "description": "Optional Message-ID being replied to."
+              }
+            }
+          },
+          "risk": "write"
+        },
+        {
+          "id": "delete_message",
+          "description": "Delete or move to trash one or more messages in a linked external mail account.",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["account_id", "message_ids"],
+            "properties": {
+              "account_id": {
+                "type": "string",
+                "description": "Opaque linked external account ID."
+              },
+              "message_ids": {
+                "type": "array",
+                "items": { "type": "string" },
+                "minItems": 1,
+                "description": "Provider-native message IDs to delete."
+              }
+            }
+          },
+          "risk": "destructive"
+        }
+      ]
+    }
   },
   "account_linking": false,
-  "scopes": ["source.mail:read", "source.mail:write", "source.mail:send"],
-  "delegated_scopes": ["source.mail:read", "source.mail:write", "source.mail:send"],
+  "scopes": [
+    "source.mail:read",
+    "source.mail:write",
+    "source.mail:send",
+    "mcp.tool:expose"
+  ],
+  "delegated_scopes": [
+    "source.mail:read",
+    "source.mail:write",
+    "source.mail:send",
+    "mcp.tool:expose"
+  ],
   "wasm": {
     "memory_max_mb": 64,
     "call_timeout_ms": 60000,
@@ -95,105 +262,137 @@
         "fields": ["allow_private_endpoints", "allow_user_binding", "max_accounts_per_mailbox", "max_indexed_messages_per_folder"]
       }
     ],
-    "x-actions": [
-      {
-        "id": "sync_now",
-        "label": "Sync External Mailboxes Now",
-        "label_key": "plugin.external_mail.action.sync_now",
-        "variant": "outline"
-      }
-    ],
     "properties": {
       "sync_interval_seconds": {
         "type": "integer",
         "title": "Sync Interval (seconds)",
+        "title_key": "plugin.external-mail.config.sync_interval_seconds.title",
         "description": "Minimum time between automatic syncs of the same account. The scheduler ticks every 5 minutes, so values below 300 behave as 300.",
+        "description_key": "plugin.external-mail.config.sync_interval_seconds.description",
+        "minimum": 60,
+        "maximum": 86400,
         "default": 300
       },
       "sync_window_days": {
         "type": "integer",
         "title": "Sync Window (days)",
+        "title_key": "plugin.external-mail.config.sync_window_days.title",
         "description": "Default lookback window in days for initial external mailbox indexing.",
+        "description_key": "plugin.external-mail.config.sync_window_days.description",
+        "minimum": 1,
+        "maximum": 3650,
         "default": 90
       },
       "body_cache_ttl_seconds": {
         "type": "integer",
         "title": "Body Cache TTL (seconds)",
+        "title_key": "plugin.external-mail.config.body_cache_ttl_seconds.title",
         "description": "Time-to-live for cached external message bodies in plugin KV.",
+        "description_key": "plugin.external-mail.config.body_cache_ttl_seconds.description",
+        "minimum": 300,
+        "maximum": 31536000,
         "default": 1209600
       },
       "google_enabled": {
         "type": "boolean",
         "title": "Enable Google BYO OAuth",
+        "title_key": "plugin.external-mail.config.google_enabled.title",
         "description": "Allow mailbox users to link Gmail accounts via OAuth 2.0.",
+        "description_key": "plugin.external-mail.config.google_enabled.description",
         "default": false
       },
       "google_client_id": {
         "type": "string",
         "title": "Google OAuth Client ID",
+        "title_key": "plugin.external-mail.config.google_client_id.title",
         "description": "Client ID from Google Cloud Console.",
+        "description_key": "plugin.external-mail.config.google_client_id.description",
         "x-visible-when": { "field": "google_enabled", "equals": true }
       },
       "google_client_secret": {
         "type": "string",
         "title": "Google OAuth Client Secret",
+        "title_key": "plugin.external-mail.config.google_client_secret.title",
         "description": "Client Secret from Google Cloud Console.",
+        "description_key": "plugin.external-mail.config.google_client_secret.description",
         "format": "password",
         "x-visible-when": { "field": "google_enabled", "equals": true }
       },
       "google_redirect_uri": {
         "type": "string",
         "title": "Google OAuth Redirect URI",
+        "title_key": "plugin.external-mail.config.google_redirect_uri.title",
         "description": "HTTPS callback URL ending with /api/v1/oauth/plugin/external-mail/callback.",
+        "description_key": "plugin.external-mail.config.google_redirect_uri.description",
         "x-visible-when": { "field": "google_enabled", "equals": true }
       },
       "msgraph_enabled": {
         "type": "boolean",
         "title": "Enable Microsoft BYO OAuth",
+        "title_key": "plugin.external-mail.config.msgraph_enabled.title",
         "description": "Allow mailbox users to link Outlook / Microsoft 365 accounts via OAuth 2.0.",
+        "description_key": "plugin.external-mail.config.msgraph_enabled.description",
         "default": false
       },
       "msgraph_client_id": {
         "type": "string",
         "title": "Microsoft OAuth Client ID",
+        "title_key": "plugin.external-mail.config.msgraph_client_id.title",
         "description": "Application (client) ID from Microsoft Entra ID.",
+        "description_key": "plugin.external-mail.config.msgraph_client_id.description",
         "x-visible-when": { "field": "msgraph_enabled", "equals": true }
       },
       "msgraph_client_secret": {
         "type": "string",
         "title": "Microsoft OAuth Client Secret",
+        "title_key": "plugin.external-mail.config.msgraph_client_secret.title",
         "description": "Client secret from Microsoft Entra ID.",
+        "description_key": "plugin.external-mail.config.msgraph_client_secret.description",
         "format": "password",
         "x-visible-when": { "field": "msgraph_enabled", "equals": true }
       },
       "msgraph_redirect_uri": {
         "type": "string",
         "title": "Microsoft OAuth Redirect URI",
+        "title_key": "plugin.external-mail.config.msgraph_redirect_uri.title",
         "description": "HTTPS callback URL ending with /api/v1/oauth/plugin/external-mail/callback.",
+        "description_key": "plugin.external-mail.config.msgraph_redirect_uri.description",
         "x-visible-when": { "field": "msgraph_enabled", "equals": true }
       },
       "allow_private_endpoints": {
         "type": "boolean",
         "title": "Allow Private Endpoints",
+        "title_key": "plugin.external-mail.config.allow_private_endpoints.title",
         "description": "Permit connections to explicitly allowlisted private network endpoints.",
+        "description_key": "plugin.external-mail.config.allow_private_endpoints.description",
         "default": false
       },
       "allow_user_binding": {
         "type": "boolean",
         "title": "Allow User Account Binding",
+        "title_key": "plugin.external-mail.config.allow_user_binding.title",
         "description": "Allow mailbox users to bind and manage external email accounts.",
+        "description_key": "plugin.external-mail.config.allow_user_binding.description",
         "default": true
       },
       "max_accounts_per_mailbox": {
         "type": "integer",
         "title": "Max Accounts Per Mailbox",
+        "title_key": "plugin.external-mail.config.max_accounts_per_mailbox.title",
         "description": "Maximum number of external accounts each mailbox user can link.",
+        "description_key": "plugin.external-mail.config.max_accounts_per_mailbox.description",
+        "minimum": 1,
+        "maximum": 50,
         "default": 5
       },
       "max_indexed_messages_per_folder": {
         "type": "integer",
         "title": "Max Indexed Messages Per Folder",
+        "title_key": "plugin.external-mail.config.max_indexed_messages_per_folder.title",
         "description": "Maximum number of messages cached in the local index per folder.",
+        "description_key": "plugin.external-mail.config.max_indexed_messages_per_folder.description",
+        "minimum": 50,
+        "maximum": 5000,
         "default": 500
       }
     }

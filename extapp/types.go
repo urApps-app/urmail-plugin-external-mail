@@ -85,6 +85,16 @@ func (c PluginConfig) EffectiveMaxIndexedMessagesPerFolder() int {
 	return c.MaxIndexedMessagesPerFolder
 }
 
+func (c PluginConfig) EffectiveSyncWindowDays(acct *LinkedAccount) int {
+	if acct != nil && acct.SyncWindowDays > 0 {
+		return acct.SyncWindowDays
+	}
+	if c.SyncWindowDays > 0 {
+		return c.SyncWindowDays
+	}
+	return DefaultSyncWindowDays
+}
+
 // Address represents a parsed email display name and address.
 type Address struct {
 	Name  string `json:"name,omitempty"`
@@ -200,6 +210,7 @@ type LinkedAccount struct {
 	AuthStatus          string   `json:"auth_status,omitempty"`
 	ConsecutiveFailures int      `json:"consecutive_failures,omitempty"`
 	NextRetryUnix       int64    `json:"next_retry_unix,omitempty"`
+	UnreadCount         int      `json:"unread_count"`
 }
 
 // RedactedLinkedAccount strips secret credentials before returning to HTTP callers.
@@ -224,6 +235,7 @@ type RedactedLinkedAccount struct {
 	AuthStatus          string   `json:"auth_status,omitempty"`
 	ConsecutiveFailures int      `json:"consecutive_failures,omitempty"`
 	NextRetryUnix       int64    `json:"next_retry_unix,omitempty"`
+	UnreadCount         int      `json:"unread_count"`
 }
 
 func (a LinkedAccount) Redact() RedactedLinkedAccount {

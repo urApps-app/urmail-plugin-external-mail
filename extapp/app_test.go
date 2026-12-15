@@ -1187,150 +1187,21 @@ func TestLifecycleOnActivateAndDeactivate(t *testing.T) {
 	}
 }
 
-func TestWidgetRPCConfigAndVisibility(t *testing.T) {
+func TestRemovedWidgetRouteAndStatusHasNoUILabels(t *testing.T) {
 	plat := newMockPlatform()
-	// When allow_user_binding is false and 0 accounts -> visible=false.
-	plat.configJSON = `{"plugin_id":"external-mail","config":{"allow_user_binding":false}}`
 	p, err := NewWASMPlugin(plat)
 	if err != nil {
 		t.Fatalf("NewWASMPlugin: %v", err)
 	}
-
-	st, res := callPluginHTTP(t, p, http.MethodGet, "/widget", "", "1", nil)
+	st, _ := callPluginHTTP(t, p, http.MethodGet, "/widget", "", "1", nil)
+	if st != http.StatusNotFound {
+		t.Fatalf("expected GET /widget to return 404, got %d", st)
+	}
+	st, statusBody := callPluginHTTP(t, p, http.MethodGet, "/status", "", "", nil)
 	if st != http.StatusOK {
-		t.Fatalf("GET /widget failed: %d %v", st, res)
+		t.Fatalf("GET /status failed: %d", st)
 	}
-	if res["visible"] != false {
-		t.Fatalf("expected visible=false when binding disabled and 0 accounts, got %v", res["visible"])
-	}
-
-	// Enable binding with 0 accounts -> empty state.
-	plat.configJSON = `{"plugin_id":"external-mail","config":{"allow_user_binding":true}}`
-	st, res = callPluginHTTP(t, p, http.MethodGet, "/widget", "", "1", nil)
-	if st != http.StatusOK {
-		t.Fatalf("GET /widget (empty) failed: %d %v", st, res)
-	}
-	if res["visible"] != true {
-		t.Fatalf("expected visible=true, got %v", res["visible"])
-	}
-	if res["badge_key"] != "plugin.external_mail.widget.badge.idle" {
-		t.Fatalf("expected idle badge_key, got %v", res["badge_key"])
-	}
-	if _, hasVal := res["value"]; hasVal {
-		t.Fatalf("expected value omitted when 0 accounts so empty state renders, got %v", res["value"])
-	}
-	emptyObj, _ := res["empty"].(map[string]any)
-	if emptyObj == nil || emptyObj["action_route"] != "/workspace/apps/external-mail" ||
-		emptyObj["title_key"] != "plugin.external_mail.widget.empty.title" ||
-		emptyObj["description_key"] != "plugin.external_mail.widget.empty.description" ||
-		emptyObj["action_label_key"] != "plugin.external_mail.widget.action.connect" {
-		t.Fatalf("unexpected empty payload: %v", res["empty"])
-	}
-
-	// Add 2 accounts.
-	ctx := context.Background()
-	nowUnix := plat.NowUnix()
-	for i := 1; i <= 2; i++ {
-		if err := p.sync.SaveAccount(ctx, &LinkedAccount{
-			ID:           fmt.Sprintf("acct-%d", i),
-			MailboxID:    1,
-			Provider:     ProviderGenericIMAPSMTP,
-			Email:        fmt.Sprintf("user%d@example.com", i),
-			Enabled:      true,
-			LastSyncUnix: nowUnix - int64(i*120),
-		}); err != nil {
-			t.Fatalf("SaveAccount %d: %v", i, err)
-		}
-	}
-
-	// Default config: visible=true, items + actions + action_route set.
-	st, res = callPluginHTTP(t, p, http.MethodGet, "/widget", "", "1", nil)
-	if st != http.StatusOK {
-		t.Fatalf("GET /widget failed: %d %v", st, res)
-	}
-	if res["visible"] != true {
-		t.Fatalf("expected visible=true, got %v", res["visible"])
-	}
-	if res["value"] != "2" {
-		t.Fatalf("expected value=2, got %v", res["value"])
-	}
-	if res["badge_key"] != "plugin.external_mail.widget.badge.connected" || res["badge_variant"] != "success" {
-		t.Fatalf("unexpected connected badge: %v %v", res["badge_key"], res["badge_variant"])
-	}
-	if res["subtitle_key"] != "plugin.external_mail.widget.subtitle.synced" {
-		t.Fatalf("expected synced subtitle_key, got %v", res["subtitle_key"])
-	}
-	if res["action_route"] != "/workspace/apps/external-mail" {
-		t.Fatalf("expected action_route=/workspace/apps/external-mail, got %v", res["action_route"])
-	}
-	if res["action_label_key"] != "plugin.external_mail.widget.action.open" {
-		t.Fatalf("expected action_label_key, got %v", res["action_label_key"])
-	}
-	items, _ := res["items"].([]any)
-	if len(items) != 2 {
-		t.Fatalf("expected 2 items, got %d", len(items))
-	}
-	firstItem, _ := items[0].(map[string]any)
-	if firstItem["status"] != "ok" || firstItem["meta_key"] != "plugin.external_mail.widget.item.synced_minutes_ago" {
-		t.Fatalf("unexpected first item: %v", firstItem)
-	}
-	actions, _ := res["actions"].([]any)
-	if len(actions) != 2 {
-		t.Fatalf("expected 2 actions, got %d", len(actions))
-	}
-
-	// Custom ?config= with max_accounts=1 and show_sync_button=false.
-	st, res = callPluginHTTP(t, p, http.MethodGet, "/widget", `config=%7B%22max_accounts%22%3A1%2C%22show_sync_button%22%3Afalse%7D`, "1", nil)
-	if st != http.StatusOK {
-		t.Fatalf("GET /widget with config failed: %d %v", st, res)
-	}
-	if res["visible"] != true {
-		t.Fatalf("expected visible=true, got %v", res["visible"])
-	}
-	if res["subtitle_key"] != "plugin.external_mail.widget.subtitle.partial" {
-		t.Fatalf("expected partial subtitle_key when max_accounts=1, got %v", res["subtitle_key"])
-	}
-	subParams, _ := res["subtitle_params"].(map[string]any)
-	if subParams["shown"] != float64(1) || subParams["total"] != float64(2) {
-		t.Fatalf("expected shown=1 total=2 in subtitle_params, got %v", subParams)
-	}
-	if items, _ := res["items"].([]any); len(items) != 1 {
-		t.Fatalf("expected 1 item when max_accounts=1, got %d", len(items))
-	}
-	if _, hasRoute := res["action_route"]; hasRoute {
-		t.Fatalf("expected action_route omitted when show_sync_button=false, got %v", res["action_route"])
-	}
-	if _, hasActions := res["actions"]; hasActions {
-		t.Fatalf("expected actions omitted when show_sync_button=false, got %v", res["actions"])
-	}
-
-	// Account needing reauth -> attention badge and warn item status.
-	if err := p.sync.SaveAccount(ctx, &LinkedAccount{
-		ID:         "acct-2",
-		MailboxID:  1,
-		Provider:   ProviderGmail,
-		Email:      "user2@example.com",
-		Enabled:    true,
-		AuthStatus: AuthStatusReauthRequired,
-	}); err != nil {
-		t.Fatalf("SaveAccount reauth: %v", err)
-	}
-	st, res = callPluginHTTP(t, p, http.MethodGet, "/widget", "", "1", nil)
-	if st != http.StatusOK {
-		t.Fatalf("GET /widget (attention) failed: %d %v", st, res)
-	}
-	if res["badge_key"] != "plugin.external_mail.widget.badge.attention" || res["badge_variant"] != "destructive" {
-		t.Fatalf("expected attention badge, got %v %v", res["badge_key"], res["badge_variant"])
-	}
-	if res["subtitle_key"] != "plugin.external_mail.widget.subtitle.attention" {
-		t.Fatalf("expected attention subtitle_key, got %v", res["subtitle_key"])
-	}
-	attItems, _ := res["items"].([]any)
-	if len(attItems) != 2 {
-		t.Fatalf("expected 2 items, got %d", len(attItems))
-	}
-	secondItem, _ := attItems[1].(map[string]any)
-	if secondItem["status"] != "warn" || secondItem["meta_key"] != "plugin.external_mail.widget.item.reauth_required" {
-		t.Fatalf("expected warn status and reauth_required meta_key, got %v", secondItem)
+	if _, hasLabels := statusBody["ui_labels"]; hasLabels {
+		t.Fatalf("GET /status must not include deprecated ui_labels")
 	}
 }

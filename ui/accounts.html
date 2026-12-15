@@ -1,103 +1,1009 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="/_plugin-sdk/ui-base.css">
-<title>External mail accounts</title>
-<style>
-body{margin:auto;max-width:52rem;padding:1rem}h2{font-size:1.1rem}section{margin-bottom:2rem}form,li,.actions{display:flex;gap:.65rem;flex-wrap:wrap;align-items:center}label{display:grid;gap:.3rem;min-width:10rem;flex:1 1 12rem}ul{padding:0}li{padding:.5rem 0}li span{flex:1 1 13rem;overflow-wrap:anywhere}button{cursor:pointer}input,button{font:inherit;border:1px solid var(--um-border);border-radius:.4rem;padding:.4rem .6rem}input{width:100%;box-sizing:border-box}.actions{width:100%}
-</style>
-<script src="/_plugin-sdk/plugin-ui-sdk.js"></script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title data-i18n="plugin.external_mail.ui.page_title">External Mail Accounts</title>
+  <link rel="stylesheet" href="/_plugin-sdk/ui-base.css" />
+  <style>
+    html:not(.urmail-ui-ready) body { opacity: 0; }
+    body { transition: opacity 120ms ease-out; }
+  </style>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --um-ext-ok-bg: #ecfdf5;
+      --um-ext-ok-fg: #166534;
+      --um-ext-ok-border: #bbf7d0;
+      --um-ext-warn-bg: #fffbeb;
+      --um-ext-warn-fg: #92400e;
+      --um-ext-warn-border: #fde68a;
+      --um-ext-info-bg: #eff6ff;
+      --um-ext-info-fg: #1e40af;
+      --um-ext-info-border: #bfdbfe;
+      --um-ext-danger-bg: #fef2f2;
+      --um-ext-danger-fg: #b91c1c;
+      --um-ext-danger-border: #fecaca;
+      --um-ext-backdrop: rgba(15, 23, 42, 0.48);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]):not(.light) {
+        --um-ext-ok-bg: rgba(22, 101, 52, 0.24);
+        --um-ext-ok-fg: #86efac;
+        --um-ext-ok-border: rgba(134, 239, 172, 0.28);
+        --um-ext-warn-bg: rgba(146, 64, 14, 0.26);
+        --um-ext-warn-fg: #fcd34d;
+        --um-ext-warn-border: rgba(252, 211, 77, 0.28);
+        --um-ext-info-bg: rgba(30, 64, 175, 0.26);
+        --um-ext-info-fg: #93c5fd;
+        --um-ext-info-border: rgba(147, 197, 253, 0.28);
+        --um-ext-danger-bg: rgba(153, 27, 27, 0.28);
+        --um-ext-danger-fg: #fca5a5;
+        --um-ext-danger-border: rgba(252, 165, 165, 0.3);
+        --um-ext-backdrop: rgba(2, 6, 23, 0.72);
+      }
+    }
+
+    :root[data-theme="dark"],
+    :root.dark {
+      --um-ext-ok-bg: rgba(22, 101, 52, 0.24);
+      --um-ext-ok-fg: #86efac;
+      --um-ext-ok-border: rgba(134, 239, 172, 0.28);
+      --um-ext-warn-bg: rgba(146, 64, 14, 0.26);
+      --um-ext-warn-fg: #fcd34d;
+      --um-ext-warn-border: rgba(252, 211, 77, 0.28);
+      --um-ext-info-bg: rgba(30, 64, 175, 0.26);
+      --um-ext-info-fg: #93c5fd;
+      --um-ext-info-border: rgba(147, 197, 253, 0.28);
+      --um-ext-danger-bg: rgba(153, 27, 27, 0.28);
+      --um-ext-danger-fg: #fca5a5;
+      --um-ext-danger-border: rgba(252, 165, 165, 0.3);
+      --um-ext-backdrop: rgba(2, 6, 23, 0.72);
+    }
+
+    body {
+      padding: 20px 24px 32px;
+      background-color: var(--um-bg);
+      color: var(--um-fg);
+      font-family: var(--um-font-sans);
+    }
+
+    .app-shell {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .app-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+
+    .app-title-group h1 {
+      font-size: 1.25rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin: 0 0 4px;
+    }
+
+    .app-subtitle {
+      font-size: 0.8125rem;
+      color: var(--um-muted-fg);
+      margin: 0;
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .row-between {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .section-card {
+      background-color: var(--um-surface);
+      border: 1px solid var(--um-border);
+      border-radius: var(--um-radius-lg);
+      box-shadow: var(--um-shadow-sm);
+      padding: 18px 20px;
+    }
+
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .section-head h2 {
+      font-size: 0.95rem;
+      font-weight: 600;
+      margin: 0 0 2px;
+    }
+
+    .muted {
+      color: var(--um-muted-fg);
+      font-size: 0.8125rem;
+      margin: 0;
+    }
+
+    .mono {
+      font-family: var(--um-font-mono);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 500;
+      line-height: 1.4;
+      border: 1px solid var(--um-border);
+      background: var(--um-surface-muted);
+      color: var(--um-fg);
+    }
+
+    .pill.ok {
+      background: var(--um-ext-ok-bg);
+      color: var(--um-ext-ok-fg);
+      border-color: var(--um-ext-ok-border);
+    }
+
+    .pill.warn {
+      background: var(--um-ext-warn-bg);
+      color: var(--um-ext-warn-fg);
+      border-color: var(--um-ext-warn-border);
+    }
+
+    .pill.info {
+      background: var(--um-ext-info-bg);
+      color: var(--um-ext-info-fg);
+      border-color: var(--um-ext-info-border);
+    }
+
+    .pill.danger {
+      background: var(--um-ext-danger-bg);
+      color: var(--um-ext-danger-fg);
+      border-color: var(--um-ext-danger-border);
+    }
+
+    .btn-sm {
+      min-height: 30px;
+      padding: 4px 10px;
+      font-size: 0.78rem;
+    }
+
+    .btn-danger-outline {
+      color: var(--um-danger);
+      background: var(--um-surface);
+      border-color: var(--um-ext-danger-border);
+    }
+
+    .btn-danger-outline:hover:not(:disabled) {
+      background: var(--um-ext-danger-bg);
+    }
+
+    .status-line {
+      font-size: 0.8125rem;
+      color: var(--um-muted-fg);
+      min-height: 1.25em;
+      margin-bottom: 12px;
+    }
+
+    .status-line.ok { color: var(--um-ext-ok-fg); }
+    .status-line.error { color: var(--um-danger); }
+
+    .account-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .account-card {
+      border: 1px solid var(--um-border);
+      border-radius: var(--um-radius);
+      padding: 14px 16px;
+      background: var(--um-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .account-card.disabled {
+      opacity: 0.72;
+      background: var(--um-surface-muted);
+    }
+
+    .account-card.attention {
+      border-color: var(--um-ext-warn-border);
+    }
+
+    .account-title {
+      font-size: 0.9rem;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
+    .account-email {
+      font-size: 0.8125rem;
+      color: var(--um-muted-fg);
+      overflow-wrap: anywhere;
+    }
+
+    .account-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 0.78rem;
+      color: var(--um-muted-fg);
+    }
+
+    .error-banner {
+      padding: 8px 12px;
+      border-radius: var(--um-radius-sm);
+      background: var(--um-ext-danger-bg);
+      border: 1px solid var(--um-ext-danger-border);
+      color: var(--um-ext-danger-fg);
+      font-size: 0.78rem;
+      overflow-wrap: anywhere;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 28px 16px;
+      color: var(--um-muted-fg);
+      border: 1px dashed var(--um-border);
+      border-radius: var(--um-radius);
+      font-size: 0.875rem;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin: 0;
+    }
+
+    .field-label {
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--um-fg);
+    }
+
+    .form-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 14px;
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: var(--um-ext-backdrop);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 1000;
+    }
+
+    .modal-backdrop[hidden] {
+      display: none;
+    }
+
+    .modal-card {
+      width: 100%;
+      max-width: 540px;
+      background: var(--um-surface);
+      border: 1px solid var(--um-border);
+      border-radius: var(--um-radius-lg);
+      box-shadow: var(--um-shadow-md);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .modal-title {
+      font-size: 1rem;
+      font-weight: 600;
+      margin: 0;
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    @media (max-width: 640px) {
+      body { padding: 14px 12px 24px; }
+    }
+  </style>
+  <script src="/_plugin-sdk/plugin-ui-sdk.js"></script>
 </head>
 <body>
-<section>
-<h2 data-i18n="plugin.external_mail.ui.connected_accounts">Connected external accounts</h2>
-<ul id="accounts"></ul>
-<div class="actions" id="oauth"></div>
-</section>
-<section id="binding" hidden>
-<h2 data-i18n="plugin.external_mail.ui.add_imap_account">Add IMAP / SMTP account</h2>
-<form id="account-form">
-<label><span data-i18n="plugin.external_mail.ui.email_address">Email address</span><input type="email" name="email" required autocomplete="email"></label>
-<label><span data-i18n="plugin.external_mail.ui.imap_host">IMAP host</span><input name="imap_host" required></label>
-<label><span data-i18n="plugin.external_mail.ui.imap_port">IMAP port</span><input name="imap_port" type="number" value="993" min="1" max="65535" required></label>
-<label><span data-i18n="plugin.external_mail.ui.smtp_host">SMTP host</span><input name="smtp_host" required></label>
-<label><span data-i18n="plugin.external_mail.ui.smtp_port">SMTP port</span><input name="smtp_port" type="number" value="465" min="1" max="65535" required></label>
-<label><span data-i18n="plugin.external_mail.ui.username">Username</span><input name="username" autocomplete="username" required></label>
-<label><span data-i18n="plugin.external_mail.ui.password">Password / app password</span><input name="password" type="password" autocomplete="new-password" required></label>
-<div class="actions"><button type="button" id="test" data-i18n="plugin.external_mail.ui.test_connection">Test connection</button><button type="submit" data-i18n="plugin.external_mail.ui.add_account">Add account</button></div>
-</form>
-</section>
-<p role="status" id="status"></p>
-<script>
-"use strict";
-const bridge = window.UrmailPluginUISDK.createPluginUIBridge();
-const status = document.querySelector("#status");
-const form = document.querySelector("#account-form");
-let t = (_key, fallback) => fallback;
-function button(label, run) {
-  const control = document.createElement("button");
-  control.type = "button";
-  control.textContent = label;
-  control.addEventListener("click", () => perform(control, run));
-  return control;
-}
-async function perform(control, run) {
-  control.disabled = true;
-  status.textContent = "";
-  try { await run(); }
-  catch (error) { status.textContent = error.message || String(error); }
-  finally { control.disabled = false; }
-}
-async function refresh() {
-  const [settings, result] = await Promise.all([bridge.rpc("GET","status"),bridge.rpc("GET","accounts")]);
-  const rows = result.accounts.map(account => {
-    const row = document.createElement("li");
-    const email = document.createElement("span");
-    email.textContent = account.email;
-    const path = "accounts/" + encodeURIComponent(account.id);
-    row.append(email, button(t("plugin.external_mail.ui.sync","Sync"), async () => {
-      await bridge.rpc("POST",path+"/sync",{}); await refresh();
-    }),button(t("plugin.external_mail.ui.remove","Remove"),async () => {
-      await bridge.rpc("DELETE",path); await refresh();
-    }));
-    return row;
-  });
-  const accounts = document.querySelector("#accounts");
-  accounts.replaceChildren(...rows);
-  if (rows.length === 0) accounts.textContent = t("plugin.external_mail.ui.no_accounts","No external accounts connected yet.");
-  document.querySelector("#binding").hidden = !settings.allow_user_binding;
-  const actions = [];
-  for (const [provider, label] of [["gmail","Connect Gmail"],["msgraph","Connect Outlook / M365"]]) {
-    if (!settings.allow_user_binding || !settings.oauth_providers?.[provider]) continue;
-    actions.push(button(t("plugin.external_mail.ui.connect_"+provider,label),async () => {
-      const {auth_url} = await bridge.rpc("POST","oauth/start",{provider});
-      await bridge.emitAction("oauth.authorize",{url:auth_url});
-    }));
-  }
-  document.querySelector("#oauth").replaceChildren(...actions);
-}
-function payload() {
-  const data = Object.fromEntries(new FormData(form));
-  return {...data, imap_port:Number(data.imap_port), smtp_port:Number(data.smtp_port), provider:"generic_imap_smtp", imap_tls_mode:"tls", smtp_tls_mode:"tls"};
-}
-form.addEventListener("submit", event => {
-  event.preventDefault();
-  perform(form.querySelector('[type="submit"]'),async () => { await bridge.rpc("POST","accounts",payload()); form.reset(); await refresh(); });
-});
-document.querySelector("#test").addEventListener("click", event => {
-  if (form.reportValidity()) perform(event.currentTarget,async () => { await bridge.rpc("POST","accounts/test",payload()); status.textContent=t("plugin.external_mail.ui.connection_succeeded","Connection succeeded."); });
-});
-async function start() {
-  const locale = await bridge.getLocale();
-  document.documentElement.lang = locale;
-  const translations = await bridge.loadTranslations(locale);
-  t = translations.t;
-  await refresh();
-  new ResizeObserver(() => { bridge.resize(document.body.scrollHeight + 32).catch(() => {}); }).observe(document.body);
-}
-start().catch(error => { status.textContent = error.message; });
-</script>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="app-title-group">
+        <h1 data-i18n="plugin.external_mail.ui.page_title">External Mail Accounts</h1>
+        <p class="app-subtitle" data-i18n="plugin.external_mail.ui.page_subtitle">Connect Gmail, Outlook / Microsoft 365, or IMAP / SMTP mailboxes to sync into your workspace.</p>
+      </div>
+      <div class="row">
+        <button id="btn-refresh" type="button" class="btn-sm" data-i18n="plugin.external_mail.ui.refresh">Refresh</button>
+      </div>
+    </header>
+
+    <div id="status" class="status-line" role="status" aria-live="polite"></div>
+
+    <div class="stack">
+      <section class="section-card">
+        <div class="section-head">
+          <div>
+            <h2 data-i18n="plugin.external_mail.ui.connected_accounts">Connected External Accounts</h2>
+            <p class="muted" data-i18n="plugin.external_mail.ui.connected_accounts_desc">Manage linked accounts, trigger sync, re-authenticate expired tokens, or adjust server settings.</p>
+          </div>
+          <div id="oauth-actions" class="row"></div>
+        </div>
+        <div id="accounts-list" class="account-list"></div>
+      </section>
+
+      <section id="binding-section" class="section-card" hidden>
+        <div class="section-head">
+          <div>
+            <h2 data-i18n="plugin.external_mail.ui.add_imap_account">Add IMAP / SMTP Account</h2>
+            <p class="muted" data-i18n="plugin.external_mail.ui.add_imap_desc">Connect any standard IMAP and SMTP server using implicit TLS or STARTTLS.</p>
+          </div>
+        </div>
+        <form id="account-form">
+          <div class="form-grid">
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.display_name">Display Name</span>
+              <input name="display_name" maxlength="200" data-i18n-placeholder="plugin.external_mail.ui.display_name_placeholder" placeholder="Work Mail (optional)" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.email_address">Email Address</span>
+              <input type="email" name="email" required autocomplete="email" data-i18n-placeholder="plugin.external_mail.ui.email_placeholder" placeholder="user@example.com" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.imap_host">IMAP Host</span>
+              <input name="imap_host" required placeholder="imap.example.com" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.imap_port">IMAP Port</span>
+              <input name="imap_port" type="number" value="993" min="1" max="65535" required />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.imap_security">IMAP Security</span>
+              <select name="imap_tls_mode" id="add-imap-tls">
+                <option value="tls" data-i18n="plugin.external_mail.ui.tls_implicit">TLS / SSL (Implicit)</option>
+                <option value="starttls" data-i18n="plugin.external_mail.ui.tls_starttls">STARTTLS</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.smtp_host">SMTP Host</span>
+              <input name="smtp_host" required placeholder="smtp.example.com" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.smtp_port">SMTP Port</span>
+              <input name="smtp_port" type="number" value="465" min="1" max="65535" required />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.smtp_security">SMTP Security</span>
+              <select name="smtp_tls_mode" id="add-smtp-tls">
+                <option value="tls" data-i18n="plugin.external_mail.ui.tls_implicit">TLS / SSL (Implicit)</option>
+                <option value="starttls" data-i18n="plugin.external_mail.ui.tls_starttls">STARTTLS</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.username">Username</span>
+              <input name="username" autocomplete="username" required />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.password">Password / App Password</span>
+              <input name="password" type="password" autocomplete="new-password" required />
+            </label>
+          </div>
+          <div class="form-actions">
+            <button type="button" id="btn-test" data-i18n="plugin.external_mail.ui.test_connection">Test Connection</button>
+            <button type="submit" class="primary" data-i18n="plugin.external_mail.ui.add_account">Add Account</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </div>
+
+  <!-- Edit Account Modal -->
+  <div id="edit-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
+    <div class="modal-card">
+      <h3 id="edit-modal-title" class="modal-title" data-i18n="plugin.external_mail.ui.edit_account_title">Edit Account</h3>
+      <form id="edit-form">
+        <input type="hidden" name="id" />
+        <input type="hidden" name="provider" />
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label" data-i18n="plugin.external_mail.ui.display_name">Display Name</span>
+            <input name="display_name" maxlength="200" />
+          </label>
+          <div id="edit-imap-fields" style="display:contents;">
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.imap_host">IMAP Host</span>
+              <input name="imap_host" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.imap_port">IMAP Port</span>
+              <input name="imap_port" type="number" min="1" max="65535" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.imap_security">IMAP Security</span>
+              <select name="imap_tls_mode">
+                <option value="tls" data-i18n="plugin.external_mail.ui.tls_implicit">TLS / SSL (Implicit)</option>
+                <option value="starttls" data-i18n="plugin.external_mail.ui.tls_starttls">STARTTLS</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.smtp_host">SMTP Host</span>
+              <input name="smtp_host" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.smtp_port">SMTP Port</span>
+              <input name="smtp_port" type="number" min="1" max="65535" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.smtp_security">SMTP Security</span>
+              <select name="smtp_tls_mode">
+                <option value="tls" data-i18n="plugin.external_mail.ui.tls_implicit">TLS / SSL (Implicit)</option>
+                <option value="starttls" data-i18n="plugin.external_mail.ui.tls_starttls">STARTTLS</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.username">Username</span>
+              <input name="username" autocomplete="username" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="plugin.external_mail.ui.password">Password / App Password</span>
+              <input name="password" type="password" autocomplete="new-password" data-i18n-placeholder="plugin.external_mail.ui.password_keep_hint" placeholder="Leave blank to keep current password" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-actions" style="margin-top:16px;">
+          <button type="button" id="btn-edit-cancel" data-i18n="plugin.external_mail.ui.cancel">Cancel</button>
+          <button type="submit" class="primary" data-i18n="plugin.external_mail.ui.save_changes">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Delete Confirmation Modal -->
+  <div id="delete-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+    <div class="modal-card">
+      <h3 id="delete-modal-title" class="modal-title" data-i18n="plugin.external_mail.ui.confirm_remove_title">Remove External Account</h3>
+      <p id="delete-modal-body" class="muted"></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-delete-cancel" data-i18n="plugin.external_mail.ui.cancel">Cancel</button>
+        <button type="button" id="btn-delete-confirm" class="btn-danger-outline" data-i18n="plugin.external_mail.ui.confirm_remove_action">Remove Account</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+      const sdk = window.UrmailPluginUISDK;
+      const bridge = sdk ? sdk.createPluginUIBridge() : null;
+      const statusEl = document.getElementById("status");
+      const accountsEl = document.getElementById("accounts-list");
+      const oauthEl = document.getElementById("oauth-actions");
+      const bindingSection = document.getElementById("binding-section");
+      const addForm = document.getElementById("account-form");
+      const editModal = document.getElementById("edit-modal");
+      const editForm = document.getElementById("edit-form");
+      const editImapFields = document.getElementById("edit-imap-fields");
+      const deleteModal = document.getElementById("delete-modal");
+      const deleteModalBody = document.getElementById("delete-modal-body");
+
+      let locale = "en";
+      let t = function (_key, fallback) { return fallback; };
+      let pendingDeleteAccount = null;
+
+      function interpolate(template, params) {
+        if (!params) return template;
+        return String(template).replace(/\{\{(\w+)\}\}/g, function (_, k) {
+          return params[k] !== undefined && params[k] !== null ? String(params[k]) : "";
+        });
+      }
+
+      function tr(key, fallback, params) {
+        const raw = t(key, fallback);
+        return interpolate(raw || fallback, params);
+      }
+
+      function setStatus(msg, kind) {
+        statusEl.textContent = msg || "";
+        statusEl.className = "status-line" + (kind ? " " + kind : "");
+      }
+
+      function formatError(err) {
+        if (!err) return "Request failed";
+        const msgKey = err.message_key || (err.data && err.data.message_key) || (err.body && err.body.message_key) || "";
+        const fallback = err.message || (err.data && err.data.error) || String(err);
+        if (msgKey) {
+          return tr(msgKey, fallback);
+        }
+        return fallback;
+      }
+
+      function notifyResize() {
+        if (bridge && typeof bridge.resize === "function") {
+          bridge.resize(document.body.scrollHeight + 32).catch(function () {});
+        }
+      }
+
+      function applyStaticLabels() {
+        const titleEl = document.querySelector("title[data-i18n]");
+        if (titleEl) {
+          const translated = tr(titleEl.getAttribute("data-i18n"), titleEl.textContent);
+          titleEl.textContent = translated;
+          document.title = translated;
+        }
+        document.querySelectorAll("[data-i18n]").forEach(function (el) {
+          if (el.tagName === "TITLE") return;
+          el.textContent = tr(el.getAttribute("data-i18n"), el.textContent);
+        });
+        document.querySelectorAll("[data-i18n-placeholder]").forEach(function (el) {
+          el.setAttribute("placeholder", tr(el.getAttribute("data-i18n-placeholder"), el.getAttribute("placeholder") || ""));
+        });
+      }
+
+      function makeButton(label, cls, run) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        if (cls) btn.className = cls;
+        btn.textContent = label;
+        btn.addEventListener("click", function () { perform(btn, run); });
+        return btn;
+      }
+
+      async function perform(control, run) {
+        if (control) control.disabled = true;
+        setStatus("", "");
+        try {
+          await run();
+        } catch (err) {
+          setStatus(formatError(err), "error");
+        } finally {
+          if (control) control.disabled = false;
+          notifyResize();
+        }
+      }
+
+      function providerLabel(provider) {
+        switch (provider) {
+          case "gmail":
+            return tr("plugin.external_mail.ui.provider_gmail", "Gmail");
+          case "msgraph":
+            return tr("plugin.external_mail.ui.provider_msgraph", "Outlook / M365");
+          default:
+            return tr("plugin.external_mail.ui.provider_imap", "IMAP / SMTP");
+        }
+      }
+
+      function authBadge(account) {
+        if (!account.enabled) {
+          return { text: tr("plugin.external_mail.status.disabled", "Disabled"), cls: "pill" };
+        }
+        switch (account.auth_status) {
+          case "reauth_required":
+            return { text: tr("plugin.external_mail.status.reauth_required", "Re-authentication required"), cls: "pill warn" };
+          case "error":
+            return { text: tr("plugin.external_mail.status.error", "Sync error"), cls: "pill danger" };
+          default:
+            return { text: tr("plugin.external_mail.status.ok", "Connected"), cls: "pill ok" };
+        }
+      }
+
+      function formatLastSync(unixSec) {
+        if (!unixSec || unixSec <= 0) {
+          return tr("plugin.external_mail.ui.pending_sync", "Pending initial sync");
+        }
+        const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+        if (diffSec < 60) {
+          return tr("plugin.external_mail.ui.synced_just_now", "Synced just now");
+        }
+        try {
+          const dt = new Date(unixSec * 1000);
+          return tr("plugin.external_mail.ui.last_synced", "Last synced: {{time}}", {
+            time: dt.toLocaleString(locale || undefined)
+          });
+        } catch (_e) {
+          return tr("plugin.external_mail.ui.last_synced", "Last synced: {{time}}", {
+            time: new Date(unixSec * 1000).toISOString()
+          });
+        }
+      }
+
+      async function startOAuthFlow(provider, loginHint) {
+        setStatus(tr("plugin.external_mail.ui.starting_oauth", "Starting OAuth flow..."), "");
+        const body = { provider: provider };
+        if (loginHint) body.login_hint = loginHint;
+        const res = await bridge.rpc("POST", "oauth/start", body);
+        const authURL = res && typeof res.auth_url === "string" ? res.auth_url.trim() : "";
+        if (!authURL) {
+          setStatus(tr("plugin.external_mail.ui.oauth_url_unavailable", "OAuth authorization URL unavailable."), "error");
+          return;
+        }
+        await bridge.emitAction("oauth.authorize", { url: authURL });
+      }
+
+      function openEditModal(account) {
+        editForm.elements.id.value = account.id;
+        editForm.elements.provider.value = account.provider;
+        editForm.elements.display_name.value = account.display_name || "";
+        const isIMAP = account.provider === "generic_imap_smtp";
+        editImapFields.style.display = isIMAP ? "contents" : "none";
+        if (isIMAP) {
+          editForm.elements.imap_host.value = account.imap_host || "";
+          editForm.elements.imap_port.value = account.imap_port || 993;
+          editForm.elements.imap_tls_mode.value = account.imap_tls_mode || "tls";
+          editForm.elements.smtp_host.value = account.smtp_host || "";
+          editForm.elements.smtp_port.value = account.smtp_port || 465;
+          editForm.elements.smtp_tls_mode.value = account.smtp_tls_mode || "tls";
+          editForm.elements.username.value = account.username || "";
+          editForm.elements.password.value = "";
+        }
+        editModal.hidden = false;
+        notifyResize();
+      }
+
+      function closeEditModal() {
+        editModal.hidden = true;
+        editForm.reset();
+        notifyResize();
+      }
+
+      function openDeleteModal(account) {
+        pendingDeleteAccount = account;
+        deleteModalBody.textContent = tr(
+          "plugin.external_mail.ui.confirm_remove_body",
+          "Remove {{email}} and clear its cached sync data? Remote messages on the external provider will not be deleted.",
+          { email: account.email || account.id }
+        );
+        deleteModal.hidden = false;
+        notifyResize();
+      }
+
+      function closeDeleteModal() {
+        pendingDeleteAccount = null;
+        deleteModal.hidden = true;
+        notifyResize();
+      }
+
+      function renderAccountCard(account, settings) {
+        const card = document.createElement("div");
+        const needsAttention = account.enabled && (account.auth_status === "reauth_required" || account.auth_status === "error");
+        card.className = "account-card" + (!account.enabled ? " disabled" : "") + (needsAttention ? " attention" : "");
+
+        const top = document.createElement("div");
+        top.className = "row-between";
+
+        const identity = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "account-title";
+        title.textContent = account.display_name ? account.display_name : (account.email || account.id);
+        identity.appendChild(title);
+
+        if (account.display_name && account.email) {
+          const emailLine = document.createElement("div");
+          emailLine.className = "account-email mono";
+          emailLine.textContent = account.email;
+          identity.appendChild(emailLine);
+        }
+
+        const badges = document.createElement("div");
+        badges.className = "row";
+
+        const provPill = document.createElement("span");
+        provPill.className = "pill info";
+        provPill.textContent = providerLabel(account.provider);
+        badges.appendChild(provPill);
+
+        const st = authBadge(account);
+        const stPill = document.createElement("span");
+        stPill.className = st.cls;
+        stPill.textContent = st.text;
+        badges.appendChild(stPill);
+
+        if (typeof account.unread_count === "number" && account.unread_count > 0) {
+          const unreadPill = document.createElement("span");
+          unreadPill.className = "pill";
+          unreadPill.textContent = tr("plugin.external_mail.ui.unread_count", "{{count}} unread", { count: account.unread_count });
+          badges.appendChild(unreadPill);
+        }
+
+        top.append(identity, badges);
+        card.appendChild(top);
+
+        const meta = document.createElement("div");
+        meta.className = "account-meta";
+        const syncSpan = document.createElement("span");
+        syncSpan.textContent = formatLastSync(account.last_sync_unix);
+        meta.appendChild(syncSpan);
+        if (account.provider === "generic_imap_smtp" && account.imap_host) {
+          const hostSpan = document.createElement("span");
+          hostSpan.className = "mono";
+          hostSpan.textContent = account.imap_host + ":" + (account.imap_port || 993) + " (" + (account.imap_tls_mode || "tls").toUpperCase() + ")";
+          meta.appendChild(hostSpan);
+        }
+        card.appendChild(meta);
+
+        if (account.last_error) {
+          const errBanner = document.createElement("div");
+          errBanner.className = "error-banner";
+          errBanner.textContent = account.last_error;
+          card.appendChild(errBanner);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "row";
+        const path = "accounts/" + encodeURIComponent(account.id);
+
+        if (
+          (account.provider === "gmail" || account.provider === "msgraph") &&
+          needsAttention &&
+          settings.allow_user_binding &&
+          settings.oauth_providers &&
+          settings.oauth_providers[account.provider]
+        ) {
+          actions.appendChild(makeButton(tr("plugin.external_mail.ui.reauthenticate", "Re-authenticate"), "btn-sm primary", async function () {
+            await startOAuthFlow(account.provider, account.email);
+          }));
+        }
+
+        if (account.enabled) {
+          actions.appendChild(makeButton(tr("plugin.external_mail.ui.sync", "Sync"), "btn-sm", async function () {
+            setStatus(tr("plugin.external_mail.ui.syncing", "Syncing..."), "");
+            await bridge.rpc("POST", path + "/sync", {});
+            await refresh();
+            setStatus(tr("plugin.external_mail.ui.sync_done", "Sync complete."), "ok");
+          }));
+        }
+
+        actions.appendChild(makeButton(
+          account.enabled ? tr("plugin.external_mail.ui.disable", "Disable") : tr("plugin.external_mail.ui.enable", "Enable"),
+          "btn-sm",
+          async function () {
+            await bridge.rpc("PATCH", path, { enabled: !account.enabled });
+            await refresh();
+            setStatus(tr("plugin.external_mail.ui.account_updated_status", "Account updated."), "ok");
+          }
+        ));
+
+        actions.appendChild(makeButton(tr("plugin.external_mail.ui.edit", "Edit"), "btn-sm", async function () {
+          openEditModal(account);
+        }));
+
+        actions.appendChild(makeButton(tr("plugin.external_mail.ui.remove", "Remove"), "btn-sm btn-danger-outline", async function () {
+          openDeleteModal(account);
+        }));
+
+        card.appendChild(actions);
+        return card;
+      }
+
+      async function refresh() {
+        const results = await Promise.all([
+          bridge.rpc("GET", "status"),
+          bridge.rpc("GET", "accounts")
+        ]);
+        const settings = results[0] || {};
+        const accounts = (results[1] && Array.isArray(results[1].accounts)) ? results[1].accounts : [];
+
+        if (accounts.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "empty-state";
+          empty.textContent = tr("plugin.external_mail.ui.no_accounts", "No external accounts connected yet.");
+          accountsEl.replaceChildren(empty);
+        } else {
+          accountsEl.replaceChildren(...accounts.map(function (acct) {
+            return renderAccountCard(acct, settings);
+          }));
+        }
+
+        bindingSection.hidden = !settings.allow_user_binding;
+
+        const oauthButtons = [];
+        const providers = [
+          ["gmail", "plugin.external_mail.ui.connect_gmail", "Connect Gmail"],
+          ["msgraph", "plugin.external_mail.ui.connect_msgraph", "Connect Outlook / M365"]
+        ];
+        for (const item of providers) {
+          const prov = item[0];
+          if (!settings.allow_user_binding || !settings.oauth_providers || !settings.oauth_providers[prov]) continue;
+          oauthButtons.push(makeButton(tr(item[1], item[2]), "btn-sm primary", async function () {
+            await startOAuthFlow(prov, "");
+          }));
+        }
+        oauthEl.replaceChildren(...oauthButtons);
+        notifyResize();
+      }
+
+      function buildAddPayload() {
+        const data = Object.fromEntries(new FormData(addForm));
+        return {
+          display_name: (data.display_name || "").trim(),
+          email: (data.email || "").trim(),
+          provider: "generic_imap_smtp",
+          imap_host: (data.imap_host || "").trim(),
+          imap_port: Number(data.imap_port),
+          imap_tls_mode: data.imap_tls_mode || "tls",
+          smtp_host: (data.smtp_host || "").trim(),
+          smtp_port: Number(data.smtp_port),
+          smtp_tls_mode: data.smtp_tls_mode || "tls",
+          username: (data.username || "").trim(),
+          password: data.password || ""
+        };
+      }
+
+      function wireEvents() {
+        document.getElementById("btn-refresh").addEventListener("click", function (ev) {
+          perform(ev.currentTarget, refresh);
+        });
+
+        document.getElementById("add-imap-tls").addEventListener("change", function (ev) {
+          const portInput = addForm.elements.imap_port;
+          if (ev.target.value === "starttls" && Number(portInput.value) === 993) portInput.value = "143";
+          if (ev.target.value === "tls" && Number(portInput.value) === 143) portInput.value = "993";
+        });
+
+        document.getElementById("add-smtp-tls").addEventListener("change", function (ev) {
+          const portInput = addForm.elements.smtp_port;
+          if (ev.target.value === "starttls" && Number(portInput.value) === 465) portInput.value = "587";
+          if (ev.target.value === "tls" && Number(portInput.value) === 587) portInput.value = "465";
+        });
+
+        document.getElementById("btn-test").addEventListener("click", function (ev) {
+          if (!addForm.reportValidity()) return;
+          perform(ev.currentTarget, async function () {
+            setStatus(tr("plugin.external_mail.ui.testing_connection", "Testing connection..."), "");
+            const res = await bridge.rpc("POST", "accounts/test", buildAddPayload());
+            if (!res || res.ok !== true) {
+              const reason = (res && res.error) ? res.error : tr("plugin.external_mail.ui.connection_failed", "Connection test failed.");
+              setStatus(tr("plugin.external_mail.ui.connection_failed", "Connection test failed: {{error}}", { error: reason }), "error");
+              return;
+            }
+            setStatus(tr("plugin.external_mail.ui.connection_succeeded", "Connection succeeded ({{folders}} folders, {{ms}} ms).", {
+              folders: res.folder_count || 0,
+              ms: res.latency_ms || 0
+            }), "ok");
+          });
+        });
+
+        addForm.addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          const submitBtn = addForm.querySelector('[type="submit"]');
+          perform(submitBtn, async function () {
+            setStatus(tr("plugin.external_mail.ui.adding_account", "Adding account..."), "");
+            await bridge.rpc("POST", "accounts", buildAddPayload());
+            addForm.reset();
+            await refresh();
+            setStatus(tr("plugin.external_mail.ui.account_added_status", "Account added."), "ok");
+          });
+        });
+
+        document.getElementById("btn-edit-cancel").addEventListener("click", closeEditModal);
+        editForm.addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          const submitBtn = editForm.querySelector('[type="submit"]');
+          perform(submitBtn, async function () {
+            const id = editForm.elements.id.value;
+            const provider = editForm.elements.provider.value;
+            const patch = { display_name: editForm.elements.display_name.value.trim() };
+            if (provider === "generic_imap_smtp") {
+              patch.imap_host = editForm.elements.imap_host.value.trim();
+              patch.imap_port = Number(editForm.elements.imap_port.value);
+              patch.imap_tls_mode = editForm.elements.imap_tls_mode.value;
+              patch.smtp_host = editForm.elements.smtp_host.value.trim();
+              patch.smtp_port = Number(editForm.elements.smtp_port.value);
+              patch.smtp_tls_mode = editForm.elements.smtp_tls_mode.value;
+              patch.username = editForm.elements.username.value.trim();
+              if (editForm.elements.password.value) {
+                patch.password = editForm.elements.password.value;
+              }
+            }
+            await bridge.rpc("PATCH", "accounts/" + encodeURIComponent(id), patch);
+            closeEditModal();
+            await refresh();
+            setStatus(tr("plugin.external_mail.ui.account_updated_status", "Account updated."), "ok");
+          });
+        });
+
+        document.getElementById("btn-delete-cancel").addEventListener("click", closeDeleteModal);
+        document.getElementById("btn-delete-confirm").addEventListener("click", function (ev) {
+          if (!pendingDeleteAccount) return;
+          const acct = pendingDeleteAccount;
+          perform(ev.currentTarget, async function () {
+            await bridge.rpc("DELETE", "accounts/" + encodeURIComponent(acct.id));
+            closeDeleteModal();
+            await refresh();
+            setStatus(tr("plugin.external_mail.ui.account_removed_status", "Account removed."), "ok");
+          });
+        });
+      }
+
+      async function init() {
+        wireEvents();
+        const readyTimer = setTimeout(function () {
+          document.documentElement.classList.add("urmail-ui-ready");
+        }, 350);
+
+        try {
+          if (bridge) {
+            const detected = await bridge.getLocale().catch(function () { return "en"; });
+            locale = detected || "en";
+            document.documentElement.lang = locale;
+            const loaded = await Promise.all([
+              bridge.syncThemeTokens ? bridge.syncThemeTokens().catch(function () {}) : Promise.resolve(),
+              bridge.loadTranslations(locale).catch(function () { return null; })
+            ]);
+            if (loaded[1] && typeof loaded[1].t === "function") {
+              t = loaded[1].t;
+            }
+            if (typeof bridge.onThemeChanged === "function") {
+              bridge.onThemeChanged(function () {
+                notifyResize();
+              });
+            }
+          }
+        } finally {
+          clearTimeout(readyTimer);
+          applyStaticLabels();
+          document.documentElement.classList.add("urmail-ui-ready");
+          if (bridge) {
+            await refresh().catch(function (err) {
+              setStatus(formatError(err), "error");
+            });
+          }
+          if (typeof ResizeObserver === "function") {
+            new ResizeObserver(function () { notifyResize(); }).observe(document.body);
+          }
+          notifyResize();
+        }
+      }
+
+      void init();
+    })();
+  </script>
 </body>
 </html>

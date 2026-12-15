@@ -166,9 +166,11 @@ func (m *MSGraphClient) ListMessages(ctx context.Context, folder, query, cursor 
 	if target == "" {
 		q := url.Values{}
 		q.Set("$top", strconv.Itoa(limit))
-		q.Set("$orderby", "receivedDateTime desc")
 		if query != "" {
+			// Microsoft Graph rejects combining $search with $orderby (HTTP 400 SearchWithOrderBy).
 			q.Set("$search", `"`+strings.ReplaceAll(query, `"`, "")+`"`)
+		} else {
+			q.Set("$orderby", "receivedDateTime desc")
 		}
 		if folder != "" && !strings.EqualFold(folder, "ALL") {
 			target = "/me/mailFolders/" + url.PathEscape(folder) + "/messages?" + q.Encode()
@@ -319,6 +321,10 @@ func (m *MSGraphClient) SendMessage(ctx context.Context, req SendMessageRequest)
 	for _, addr := range req.Cc {
 		ccRecipients = append(ccRecipients, map[string]any{"emailAddress": map[string]string{"address": addr}})
 	}
+	bccRecipients := make([]map[string]any, 0, len(req.Bcc))
+	for _, addr := range req.Bcc {
+		bccRecipients = append(bccRecipients, map[string]any{"emailAddress": map[string]string{"address": addr}})
+	}
 	contentType := "Text"
 	content := req.TextBody
 	if req.HTMLBody != "" {
@@ -330,6 +336,14 @@ func (m *MSGraphClient) SendMessage(ctx context.Context, req SendMessageRequest)
 		"body":         map[string]string{"contentType": contentType, "content": content},
 		"toRecipients": toRecipients,
 		"ccRecipients": ccRecipients,
+	}
+	if len(bccRecipients) > 0 {
+		msgObj["bccRecipients"] = bccRecipients
+	}
+	if replyTo := sanitizeHeaderValue(req.InReplyTo); replyTo != "" {
+		msgObj["internetMessageHeaders"] = []map[string]string{
+			{"name": "In-Reply-To", "value": replyTo},
+		}
 	}
 	if len(req.Attachments) > 0 {
 		atts := make([]map[string]any, 0, len(req.Attachments))
@@ -354,7 +368,7 @@ func (m *MSGraphClient) SendMessage(ctx context.Context, req SendMessageRequest)
 	return m.doJSON(ctx, http.MethodPost, "/me/sendMail", payload, nil)
 }
 
-func (m *MSGraphClient) SyncDelta(ctx context.Context, folder, cursor string, limit int) (msgs []MessageSummary, deletedIDs []string, nextCursor string, err error) {
+func (m *MSGraphClient) SyncDelta(ctx context.Context, folder, cursor string, limit int, sinceUnix int64) (msgs []MessageSummary, deletedIDs []string, nextCursor string, err error) {
 	if folder == "" {
 		folder = "Inbox"
 	}
@@ -363,7 +377,12 @@ func (m *MSGraphClient) SyncDelta(ctx context.Context, folder, cursor string, li
 		if limit <= 0 || limit > 100 {
 			limit = 50
 		}
-		target = fmt.Sprintf("/me/mailFolders/%s/messages/delta?$top=%d", url.PathEscape(folder), limit)
+		q := url.Values{}
+		q.Set("$top", strconv.Itoa(limit))
+		if sinceUnix > 0 {
+			q.Set("$filter", fmt.Sprintf("receivedDateTime ge %s", time.Unix(sinceUnix, 0).UTC().Format(time.RFC3339)))
+		}
+		target = fmt.Sprintf("/me/mailFolders/%s/messages/delta?%s", url.PathEscape(folder), q.Encode())
 	}
 	var resp struct {
 		Value     []msGraphMessage `json:"value"`

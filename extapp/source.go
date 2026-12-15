@@ -78,13 +78,18 @@ func (p *WASMPlugin) OnSource(ctx context.Context, req plugingo.ProviderRequest)
 	}
 	res := p.HandleHTTP(ctx, httpReq)
 	if res.Status < 200 || res.Status >= 300 {
-		if res.Status == http.StatusNotFound {
+		switch res.Status {
+		case http.StatusNotFound:
 			return plugingo.ProviderResponse{Error: "NOT_FOUND"}
-		}
-		if res.Status == http.StatusBadRequest {
+		case http.StatusBadRequest:
 			return plugingo.ProviderResponse{Error: "INVALID_PARAMS"}
+		case http.StatusForbidden:
+			return plugingo.ProviderResponse{Error: "SOURCE_FORBIDDEN"}
+		case http.StatusUnauthorized:
+			return plugingo.ProviderResponse{Error: "REAUTH_REQUIRED"}
+		default:
+			return plugingo.ProviderResponse{Error: "SOURCE_UNAVAILABLE"}
 		}
-		return plugingo.ProviderResponse{Error: "SOURCE_UNAVAILABLE"}
 	}
 	data, err := base64.StdEncoding.DecodeString(res.BodyB64)
 	if err != nil || !json.Valid(data) {

@@ -97,23 +97,6 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 				"gmail":   gmailErr == nil && gmailApp != nil && gmailApp.Enabled,
 				"msgraph": msErr == nil && msApp != nil && msApp.Enabled,
 			},
-			"ui_labels": map[string]string{
-				"unified_inbox":       "plugin.external_mail.ui.unified_inbox",
-				"accounts":            "plugin.external_mail.ui.accounts",
-				"manage_accounts":     "plugin.external_mail.ui.manage_accounts",
-				"connect_account":     "plugin.external_mail.ui.connect_account",
-				"sync":                "plugin.external_mail.ui.sync",
-				"categories":          "plugin.external_mail.ui.categories",
-				"all_accounts":        "plugin.external_mail.ui.all_accounts",
-				"switch_account":      "plugin.external_mail.ui.switch_account",
-				"select_message":      "plugin.external_mail.ui.select_message",
-				"no_messages":         "plugin.external_mail.ui.no_messages",
-				"category_personal":   "plugin.external_mail.ui.category_personal",
-				"category_social":     "plugin.external_mail.ui.category_social",
-				"category_promotions": "plugin.external_mail.ui.category_promotions",
-				"category_updates":    "plugin.external_mail.ui.category_updates",
-				"category_forums":     "plugin.external_mail.ui.category_forums",
-			},
 		})
 
 	case method == http.MethodGet && path == "/oauth/apps":
@@ -134,6 +117,12 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 
 	switch {
 	case method == http.MethodPost && path == "/oauth/start":
+		if !cfg.IsUserBindingAllowed() {
+			return jsonMarshalResponse(http.StatusForbidden, map[string]any{
+				"error":       "external account binding is disabled",
+				"message_key": "plugin.external_mail.error.binding_disabled",
+			})
+		}
 		var body OAuthStartRequest
 		if err := decodeReqJSON(req.BodyB64, &body); err != nil {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
@@ -145,8 +134,11 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		return jsonMarshalResponse(http.StatusOK, res)
 
 	case method == http.MethodPost && path == "/oauth/callback":
-		if resp := p.checkBindingQuota(ctx, mailboxID, cfg); resp != nil {
-			return *resp
+		if !cfg.IsUserBindingAllowed() {
+			return jsonMarshalResponse(http.StatusForbidden, map[string]any{
+				"error":       "external account binding is disabled",
+				"message_key": "plugin.external_mail.error.binding_disabled",
+			})
 		}
 		var body OAuthCallbackRequest
 		if err := decodeReqJSON(req.BodyB64, &body); err != nil {
@@ -163,32 +155,71 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		if err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
-		acct := LinkedAccount{
-			MailboxID:        mailboxID,
-			Provider:         st.Provider,
-			Enabled:          true,
-			AuthStatus:       AuthStatusOK,
-			AccessToken:      tok.AccessToken,
-			RefreshToken:     tok.RefreshToken,
-			TokenExpiresUnix: p.platform.NowUnix() + tok.ExpiresIn,
-		}
+		var email string
 		if st.Provider == ProviderGmail {
-			if email, profErr := NewGmailClient(p.platform, "", tok.AccessToken).GetProfileEmail(ctx); profErr == nil && email != "" {
-				acct.Email = email
+			if e, profErr := NewGmailClient(p.platform, "", tok.AccessToken).GetProfileEmail(ctx); profErr == nil && e != "" {
+				email = e
 			}
 		} else if st.Provider == ProviderMSGraph {
-			if email, profErr := NewMSGraphClient(p.platform, "", tok.AccessToken).GetProfileEmail(ctx); profErr == nil && email != "" {
-				acct.Email = email
+			if e, profErr := NewMSGraphClient(p.platform, "", tok.AccessToken).GetProfileEmail(ctx); profErr == nil && e != "" {
+				email = e
+			}
+		}
+
+		// Match an existing account by (Provider, Email) for in-place re-authentication
+		// before enforcing the max-accounts binding quota.
+		existingAccounts, listErr := p.sync.ListAccounts(ctx, mailboxID)
+		if listErr != nil {
+			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(listErr)})
+		}
+		var acct LinkedAccount
+		var reauth bool
+		if email != "" {
+			for _, ex := range existingAccounts {
+				if ex.Provider == st.Provider && strings.EqualFold(strings.TrimSpace(ex.Email), strings.TrimSpace(email)) {
+					acct = ex
+					reauth = true
+					break
+				}
+			}
+		}
+		if reauth {
+			acct.AccessToken = tok.AccessToken
+			if tok.RefreshToken != "" {
+				acct.RefreshToken = tok.RefreshToken
+			}
+			if tok.ExpiresIn > 0 {
+				acct.TokenExpiresUnix = p.platform.NowUnix() + tok.ExpiresIn
+			}
+			acct.AuthStatus = AuthStatusOK
+			acct.LastError = ""
+			acct.ConsecutiveFailures = 0
+			acct.NextRetryUnix = 0
+		} else {
+			if len(existingAccounts) >= cfg.EffectiveMaxAccountsPerMailbox() {
+				return jsonMarshalResponse(http.StatusForbidden, map[string]any{
+					"error":       "maximum linked accounts per mailbox reached",
+					"message_key": "plugin.external_mail.error.max_accounts_reached",
+				})
+			}
+			acct = LinkedAccount{
+				MailboxID:        mailboxID,
+				Provider:         st.Provider,
+				Email:            email,
+				Enabled:          true,
+				AuthStatus:       AuthStatusOK,
+				AccessToken:      tok.AccessToken,
+				RefreshToken:     tok.RefreshToken,
+				TokenExpiresUnix: p.platform.NowUnix() + tok.ExpiresIn,
 			}
 		}
 		if err := p.sync.SaveAccount(ctx, &acct); err != nil {
 			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
 		}
 		_, _ = p.sync.SyncAccount(ctx, cfg, &acct)
-		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": acct.Redact()})
-
-	case method == http.MethodGet && path == "/widget":
-		return p.handleWidget(ctx, mailboxID, cfg, query)
+		redacted := acct.Redact()
+		redacted.UnreadCount = p.sync.AccountUnreadCount(ctx, acct.MailboxID, acct.ID)
+		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": redacted})
 
 	case method == http.MethodGet && path == "/accounts":
 		accts, err := p.sync.ListAccounts(ctx, mailboxID)
@@ -197,7 +228,9 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		}
 		redacted := make([]RedactedLinkedAccount, 0, len(accts))
 		for _, a := range accts {
-			redacted = append(redacted, a.Redact())
+			r := a.Redact()
+			r.UnreadCount = p.sync.AccountUnreadCount(ctx, a.MailboxID, a.ID)
+			redacted = append(redacted, r)
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"accounts": redacted})
 
@@ -302,7 +335,16 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		return jsonMarshalResponse(http.StatusForbidden, map[string]any{"error": "account disabled"})
 	}
 	if len(parts) > 1 {
-		_ = p.sync.ensureFreshToken(ctx, cfg, acct)
+		if err := p.sync.ensureFreshToken(ctx, cfg, acct); err != nil {
+			p.sync.recordSyncFailure(ctx, acct, err)
+			if acct.AuthStatus == AuthStatusReauthRequired {
+				return jsonMarshalResponse(http.StatusUnauthorized, map[string]any{
+					"error":       safeErr(err),
+					"message_key": "plugin.external_mail.error.reauth_required",
+				})
+			}
+			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
+		}
 	}
 
 	if len(parts) == 1 && method == http.MethodDelete {
@@ -879,158 +921,6 @@ func decodeReqJSON(bodyB64 string, dst any) error {
 		return errors.New("invalid json body")
 	}
 	return nil
-}
-
-type widgetConfig struct {
-	MaxAccounts    *int  `json:"max_accounts,omitempty"`
-	ShowSyncButton *bool `json:"show_sync_button,omitempty"`
-}
-
-func parseWidgetConfig(raw string) widgetConfig {
-	var wc widgetConfig
-	if trimmed := strings.TrimSpace(raw); trimmed != "" {
-		_ = json.Unmarshal([]byte(trimmed), &wc)
-	}
-	return wc
-}
-
-func widgetAccountStatusAndMeta(acct LinkedAccount, nowUnix int64) (status string, metaKey string, metaParams map[string]any) {
-	switch acct.AuthStatus {
-	case AuthStatusReauthRequired:
-		return "warn", "plugin.external_mail.widget.item.reauth_required", nil
-	case AuthStatusError:
-		return "error", "plugin.external_mail.widget.item.sync_error", nil
-	default:
-		status = "ok"
-	}
-	if acct.LastSyncUnix <= 0 {
-		return status, "plugin.external_mail.widget.item.pending_sync", nil
-	}
-	diff := nowUnix - acct.LastSyncUnix
-	if diff < 60 {
-		return status, "plugin.external_mail.widget.item.synced_just_now", nil
-	}
-	if diff < 3600 {
-		return status, "plugin.external_mail.widget.item.synced_minutes_ago", map[string]any{"minutes": diff / 60}
-	}
-	if diff < 86400 {
-		return status, "plugin.external_mail.widget.item.synced_hours_ago", map[string]any{"hours": diff / 3600}
-	}
-	return status, "plugin.external_mail.widget.item.synced_days_ago", map[string]any{"days": diff / 86400}
-}
-
-func (p *WASMPlugin) handleWidget(ctx context.Context, mailboxID int64, cfg PluginConfig, query url.Values) plugingo.HTTPResponse {
-	accts, err := p.sync.ListAccounts(ctx, mailboxID)
-	if err != nil {
-		return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
-	}
-
-	wc := parseWidgetConfig(query.Get("config"))
-	maxAccounts := cfg.EffectiveMaxAccountsPerMailbox()
-	if wc.MaxAccounts != nil && *wc.MaxAccounts > 0 {
-		maxAccounts = *wc.MaxAccounts
-	}
-	showSyncButton := true
-	if wc.ShowSyncButton != nil {
-		showSyncButton = *wc.ShowSyncButton
-	}
-
-	visible := len(accts) > 0 || cfg.IsUserBindingAllowed()
-	if len(accts) == 0 {
-		payload := map[string]any{
-			"visible":       visible,
-			"title_key":     "plugin.external_mail.widget.title",
-			"badge_key":     "plugin.external_mail.widget.badge.idle",
-			"badge_variant": "secondary",
-			"empty": map[string]any{
-				"title_key":        "plugin.external_mail.widget.empty.title",
-				"description_key":  "plugin.external_mail.widget.empty.description",
-				"action_label_key": "plugin.external_mail.widget.action.connect",
-				"action_route":     "/workspace/apps/external-mail",
-			},
-		}
-		return jsonMarshalResponse(http.StatusOK, payload)
-	}
-
-	shown := accts
-	if len(shown) > maxAccounts {
-		shown = shown[:maxAccounts]
-	}
-
-	errCount := 0
-	for _, a := range accts {
-		if a.AuthStatus != "" && a.AuthStatus != AuthStatusOK {
-			errCount++
-		}
-	}
-
-	badgeKey := "plugin.external_mail.widget.badge.connected"
-	badgeVariant := "success"
-	subtitleKey := "plugin.external_mail.widget.subtitle.synced"
-	subtitleParams := map[string]any{"count": len(accts)}
-	if errCount > 0 {
-		badgeKey = "plugin.external_mail.widget.badge.attention"
-		badgeVariant = "destructive"
-		subtitleKey = "plugin.external_mail.widget.subtitle.attention"
-		subtitleParams = map[string]any{"count": len(accts), "errors": errCount}
-	} else if len(accts) > len(shown) {
-		subtitleKey = "plugin.external_mail.widget.subtitle.partial"
-		subtitleParams = map[string]any{"shown": len(shown), "total": len(accts)}
-	}
-
-	nowUnix := p.platform.NowUnix()
-	items := make([]map[string]any, 0, len(shown))
-	for _, a := range shown {
-		label := strings.TrimSpace(a.Email)
-		if label == "" {
-			label = strings.TrimSpace(a.DisplayName)
-		}
-		if label == "" {
-			label = a.ID
-		}
-		status, metaKey, metaParams := widgetAccountStatusAndMeta(a, nowUnix)
-		item := map[string]any{
-			"id":       a.ID,
-			"label":    label,
-			"status":   status,
-			"meta_key": metaKey,
-			"route":    "/workspace/apps/external-mail",
-		}
-		if len(metaParams) > 0 {
-			item["meta_params"] = metaParams
-		}
-		items = append(items, item)
-	}
-
-	payload := map[string]any{
-		"visible":         visible,
-		"title_key":       "plugin.external_mail.widget.title",
-		"badge_key":       badgeKey,
-		"badge_variant":   badgeVariant,
-		"value":           fmt.Sprintf("%d", len(accts)),
-		"subtitle_key":    subtitleKey,
-		"subtitle_params": subtitleParams,
-		"items":           items,
-	}
-	if showSyncButton {
-		payload["action_route"] = "/workspace/apps/external-mail"
-		payload["action_label_key"] = "plugin.external_mail.widget.action.open"
-		payload["actions"] = []map[string]any{
-			{
-				"id":        "open_app",
-				"label_key": "plugin.external_mail.widget.action.open",
-				"route":     "/workspace/apps/external-mail",
-				"variant":   "outline",
-			},
-			{
-				"id":        "manage_accounts",
-				"label_key": "plugin.external_mail.widget.action.manage",
-				"route":     "/workspace/settings?tab=plugin:external-mail",
-				"variant":   "ghost",
-			},
-		}
-	}
-	return jsonMarshalResponse(http.StatusOK, payload)
 }
 
 // OnActivate handles the optional on_activate WASM lifecycle hook.
