@@ -401,7 +401,7 @@ func (g *GmailClient) GetMessage(ctx context.Context, id string) (*MessageDetail
 	}
 	detail := &MessageDetail{MessageSummary: gmailToSummary(gm)}
 	if gm.Payload != nil {
-		extractGmailPayload(gm.Payload, detail)
+		extractGmailPayload(gm.Payload, detail, &mimeParseState{})
 	}
 	return detail, nil
 }
@@ -535,6 +535,8 @@ func (g *GmailClient) SyncDelta(ctx context.Context, folder, startHistoryID stri
 	}
 
 	pageToken := ""
+	lastPageToken := ""
+	truncated := false
 	nextHistoryID = startHistoryID
 	for page := 0; page < maxHistoryPages; page++ {
 		q := url.Values{}
@@ -546,6 +548,7 @@ func (g *GmailClient) SyncDelta(ctx context.Context, folder, startHistoryID stri
 		if pageToken != "" {
 			q.Set("pageToken", pageToken)
 		}
+		lastPageToken = "" // cleared each iteration; refilled when the page has more
 		var histResp struct {
 			History []struct {
 				MessagesAdded []struct {
@@ -605,6 +608,14 @@ func (g *GmailClient) SyncDelta(ctx context.Context, folder, startHistoryID stri
 			break
 		}
 		pageToken = histResp.NextPageToken
+		lastPageToken = histResp.NextPageToken
+	}
+	// A still-non-empty page token means the history was truncated by the
+	// page cap: advancing the cursor now would silently lose events
+	// (X-577eef670d). Surface an error so the caller retries without moving
+	// the cursor.
+	if lastPageToken != "" {
+		truncated = true
 	}
 
 	var upsertIDs []string
@@ -617,9 +628,17 @@ func (g *GmailClient) SyncDelta(ctx context.Context, folder, startHistoryID stri
 		}
 	}
 	if len(upsertIDs) > 0 {
-		if fetched, err := g.fetchMetadataList(ctx, upsertIDs); err == nil {
-			msgs = append(msgs, fetched...)
+		// Propagate metadata fetch failures: returning success here would
+		// advance the cursor past messages that were never fetched
+		// (X-577eef670d).
+		fetched, fetchErr := g.fetchMetadataList(ctx, upsertIDs)
+		if fetchErr != nil {
+			return nil, nil, "", false, fetchErr
 		}
+		msgs = append(msgs, fetched...)
+	}
+	if truncated {
+		return nil, nil, "", false, fmt.Errorf("gmail history truncated after %d pages", maxHistoryPages)
 	}
 	return msgs, deletedIDs, nextHistoryID, false, nil
 }
@@ -661,56 +680,76 @@ func gmailToSummary(gm gmailMessage) MessageSummary {
 				s.InReplyTo = h.Value
 			}
 		}
-		s.HasAttachments = hasGmailAttachment(gm.Payload)
+		s.HasAttachments = hasGmailAttachment(gm.Payload, 0)
 	}
 	return s
 }
 
-func hasGmailAttachment(part *gmailMessagePart) bool {
-	if part == nil {
+// Gmail payload parse bounds (X-3863e065bc): recursion depth, attachment
+// count, per-part decoded size, and total decoded text are all capped.
+const (
+	maxGmailPartDepth   = 10
+	maxGmailAttachments = 64
+	maxGmailPartBytes   = 8 << 20  // per decoded part
+	maxGmailTotalBytes  = 16 << 20 // total decoded text per message
+)
+
+func hasGmailAttachment(part *gmailMessagePart, depth int) bool {
+	if part == nil || depth >= maxGmailPartDepth {
 		return false
 	}
 	if part.Filename != "" && part.Body != nil && part.Body.AttachmentID != "" {
 		return true
 	}
 	for i := range part.Parts {
-		if hasGmailAttachment(&part.Parts[i]) {
+		if hasGmailAttachment(&part.Parts[i], depth+1) {
 			return true
 		}
 	}
 	return false
 }
 
-func extractGmailPayload(part *gmailMessagePart, detail *MessageDetail) {
-	if part == nil {
+func extractGmailPayload(part *gmailMessagePart, detail *MessageDetail, st *mimeParseState) {
+	if part == nil || st == nil || st.depth >= maxGmailPartDepth {
 		return
 	}
 	if part.Filename != "" && part.Body != nil {
-		detail.HasAttachments = true
-		detail.Attachments = append(detail.Attachments, AttachmentMeta{
-			PartID:      part.Body.AttachmentID,
-			Filename:    part.Filename,
-			ContentType: part.MimeType,
-			SizeBytes:   part.Body.Size,
-		})
+		if st.attachments < maxGmailAttachments {
+			st.attachments++
+			detail.HasAttachments = true
+			detail.Attachments = append(detail.Attachments, AttachmentMeta{
+				PartID:      part.Body.AttachmentID,
+				Filename:    part.Filename,
+				ContentType: part.MimeType,
+				SizeBytes:   part.Body.Size,
+			})
+		}
 	}
 	if part.Body != nil && part.Body.Data != "" {
 		if raw, err := decodeBase64URL(part.Body.Data); err == nil {
-			switch strings.ToLower(part.MimeType) {
-			case "text/plain":
-				if detail.TextBody == "" {
-					detail.TextBody = string(raw)
-				}
-			case "text/html":
-				if detail.HTMLBody == "" {
-					detail.HTMLBody = string(raw)
+			if len(raw) > maxGmailPartBytes {
+				raw = raw[:maxGmailPartBytes]
+			}
+			if st.bodyBytes+len(raw) <= maxGmailTotalBytes {
+				st.bodyBytes += len(raw)
+				switch strings.ToLower(part.MimeType) {
+				case "text/plain":
+					if detail.TextBody == "" {
+						detail.TextBody = string(raw)
+					}
+				case "text/html":
+					if detail.HTMLBody == "" {
+						detail.HTMLBody = string(raw)
+					}
 				}
 			}
 		}
 	}
+	st.depth++
 	for i := range part.Parts {
-		extractGmailPayload(&part.Parts[i], detail)
+		extractGmailPayload(&part.Parts[i], detail, st)
 	}
+	st.depth--
 }
 
 // GetProfileEmail returns the authenticated Gmail user's email address.

@@ -1181,7 +1181,7 @@ func TestLifecycleOnActivateAndDeactivate(t *testing.T) {
 		t.Fatalf("OnActivate failed: %+v", actResp)
 	}
 
-	deactResp := p.OnDeactivate(ctx, 1700000010)
+	deactResp := p.OnDeactivate(ctx, 1700000010, false)
 	if !deactResp.OK || deactResp.Error != "" {
 		t.Fatalf("OnDeactivate failed: %+v", deactResp)
 	}

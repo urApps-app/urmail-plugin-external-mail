@@ -27,8 +27,10 @@ func TestHandleHTTPRecoversFromPanic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// loadConfig -> HostAPICall is fine, GetApp -> KVGet panics.
-	resp := p.HandleHTTP(context.Background(), plugingo.HTTPRequest{Method: "GET", Path: "/status"})
+	// loadConfig -> HostAPICall is fine; GET /accounts touches KVList which
+	// panics. (/status now fails closed on a disabled provider before ever
+	// reaching KV, so it no longer exercises the recovery path.)
+	resp := p.HandleHTTP(context.Background(), plugingo.HTTPRequest{Method: "GET", Path: "/accounts", Headers: map[string]string{"X-Urmail-Mailbox-ID": "5"}})
 	if resp.Status != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", resp.Status)
 	}
@@ -296,14 +298,29 @@ func TestSyncIntervalThrottlesAutomaticTicks(t *testing.T) {
 }
 
 func TestValidMailHost(t *testing.T) {
+	// With allow_private_endpoints enabled, private/loopback hosts stay valid
+	// (legacy admin escape hatch).
 	for _, h := range []string{"", "imap.example.com", "mail-1.example.co.uk", "127.0.0.1", "[::1]", "::1", "localhost", "imap.example.com."} {
-		if !validMailHost(h) {
-			t.Errorf("validMailHost(%q) = false, want true", h)
+		if !validMailHost(h, true) {
+			t.Errorf("validMailHost(%q, allowPrivate) = false, want true", h)
+		}
+	}
+	// SSRF guard (X-818ae3785c): private/loopback destinations are rejected
+	// by default.
+	for _, h := range []string{"127.0.0.1", "[::1]", "::1", "localhost", "10.0.0.5", "192.168.1.10", "172.16.0.9", "169.254.169.254", "0.0.0.0", "mail.localhost"} {
+		if validMailHost(h, false) {
+			t.Errorf("validMailHost(%q, false) = true, want false", h)
+		}
+	}
+	// Public hosts remain valid without the private flag.
+	for _, h := range []string{"imap.example.com", "imap.example.com."} {
+		if !validMailHost(h, false) {
+			t.Errorf("validMailHost(%q, false) = false, want true", h)
 		}
 	}
 	for _, h := range []string{"a b", "http://x.com", "x.com/path", "x.com:993", "user@x.com", "-bad.com", strings.Repeat("a", 300), "x..com", "x\r\ny"} {
-		if validMailHost(h) {
-			t.Errorf("validMailHost(%q) = true, want false", h)
+		if validMailHost(h, false) {
+			t.Errorf("validMailHost(%q, false) = true, want false", h)
 		}
 	}
 }
@@ -350,7 +367,6 @@ func TestValidOAuthRedirectMatchRequiresConfiguredURI(t *testing.T) {
 		t.Fatal("host mismatch must be rejected")
 	}
 }
-
 
 func TestVerifyStateRejectsKVErrors(t *testing.T) {
 	plat := newMockPlatform()

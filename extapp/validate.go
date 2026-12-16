@@ -66,10 +66,24 @@ func validPort(p int) bool {
 	return p >= 0 && p <= 65535
 }
 
+// isPrivateOrLocalHost reports whether the host is an IP literal in a
+// loopback, private, link-local, multicast, or unspecified range, or a
+// localhost name — destinations an attacker-controlled IMAP/SMTP host must
+// not reach by default (X-818ae3785c).
+func isPrivateOrLocalHost(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+			ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(host), "[]"), "."))
+	return h == "localhost" || strings.HasSuffix(h, ".localhost")
+}
+
 // validMailHost accepts DNS names and IP literals only (no scheme, port, path,
-// credentials or whitespace). Network policy (private/loopback ranges,
-// approved_hosts) is enforced by the host, not here.
-func validMailHost(host string) bool {
+// credentials or whitespace). Private/loopback destinations are rejected
+// unless the admin enabled allow_private_endpoints; resolved-address and
+// DNS-rebinding checks remain host network-policy responsibilities.
+func validMailHost(host string, allowPrivate bool) bool {
 	h := strings.TrimSpace(host)
 	if h == "" {
 		return true
@@ -79,10 +93,13 @@ func validMailHost(host string) bool {
 	}
 	h = strings.Trim(h, "[]")
 	if net.ParseIP(h) != nil {
-		return true
+		return allowPrivate || !isPrivateOrLocalHost(h)
 	}
 	h = strings.TrimSuffix(h, ".")
 	if h == "" {
+		return false
+	}
+	if !allowPrivate && isPrivateOrLocalHost(h) {
 		return false
 	}
 	for _, label := range strings.Split(h, ".") {
@@ -108,7 +125,7 @@ func tooLongOrControl(s string, max int) bool {
 
 // validateLinkedAccountInput validates a client supplied LinkedAccount (POST
 // /accounts and /accounts/test). It returns a human readable problem or "".
-func validateLinkedAccountInput(a LinkedAccount) string {
+func validateLinkedAccountInput(a LinkedAccount, allowPrivate bool) string {
 	switch a.Provider {
 	case "", ProviderGmail, ProviderMSGraph, ProviderGenericIMAPSMTP:
 	default:
@@ -130,14 +147,14 @@ func validateLinkedAccountInput(a LinkedAccount) string {
 		strings.ContainsAny(a.AccessToken+a.RefreshToken, "\r\n\x00") {
 		return "invalid token"
 	}
-	return validateServerSettings(a.IMAPHost, a.IMAPPort, a.IMAPTLSMode, a.SMTPHost, a.SMTPPort, a.SMTPTLSMode, a.SyncFolders)
+	return validateServerSettings(a.IMAPHost, a.IMAPPort, a.IMAPTLSMode, a.SMTPHost, a.SMTPPort, a.SMTPTLSMode, a.SyncFolders, allowPrivate)
 }
 
-func validateServerSettings(imapHost string, imapPort int, imapTLS, smtpHost string, smtpPort int, smtpTLS string, folders []string) string {
-	if !validMailHost(imapHost) {
+func validateServerSettings(imapHost string, imapPort int, imapTLS, smtpHost string, smtpPort int, smtpTLS string, folders []string, allowPrivate bool) string {
+	if !validMailHost(imapHost, allowPrivate) {
 		return "invalid imap_host"
 	}
-	if !validMailHost(smtpHost) {
+	if !validMailHost(smtpHost, allowPrivate) {
 		return "invalid smtp_host"
 	}
 	if !validPort(imapPort) || !validPort(smtpPort) {
@@ -158,7 +175,7 @@ func validateServerSettings(imapHost string, imapPort int, imapTLS, smtpHost str
 }
 
 // validatePatchInput validates a PATCH /accounts/<id> body.
-func validatePatchInput(p PatchAccountRequest) string {
+func validatePatchInput(p PatchAccountRequest, allowPrivate bool) string {
 	str := func(v *string, max int) bool { return v == nil || !tooLongOrControl(*v, max) }
 	if !str(p.DisplayName, maxDisplayName) {
 		return "invalid display_name"
@@ -190,7 +207,7 @@ func validatePatchInput(p PatchAccountRequest) string {
 	if p.SyncFolders != nil {
 		folders = *p.SyncFolders
 	}
-	return validateServerSettings(val(p.IMAPHost), num(p.IMAPPort), val(p.IMAPTLSMode), val(p.SMTPHost), num(p.SMTPPort), val(p.SMTPTLSMode), folders)
+	return validateServerSettings(val(p.IMAPHost), num(p.IMAPPort), val(p.IMAPTLSMode), val(p.SMTPHost), num(p.SMTPPort), val(p.SMTPTLSMode), folders, allowPrivate)
 }
 
 // validateIDList bounds a list of provider-native message ids.

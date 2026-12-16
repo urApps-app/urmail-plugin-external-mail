@@ -67,6 +67,10 @@ type oauthStatePayload struct {
 	Nonce       string `json:"nonce"`
 	IssuedAt    int64  `json:"issued_at"`
 	ExpiresAt   int64  `json:"expires_at"`
+	// CodeVerifier is the PKCE verifier bound into the HMAC-signed state so
+	// only the flow that minted the authorization URL can exchange the code
+	// (X-bbea6291ef).
+	CodeVerifier string `json:"code_verifier,omitempty"`
 }
 
 type oauthTokenResponse struct {
@@ -88,21 +92,46 @@ func NewBYOOAuthManager(platform Platform) *BYOOAuthManager {
 	return &BYOOAuthManager{platform: platform}
 }
 
+// stateSecret loads, migrates, or creates the OAuth state signing secret.
+// Every KV error is propagated; a newly generated secret is re-read and
+// adopted from the store so a concurrent initializer always ends up with one
+// shared secret, and the legacy key is removed only after the new copy is
+// confirmed persisted (X-0ec4ca058c).
 func (m *BYOOAuthManager) stateSecret(ctx context.Context) ([]byte, error) {
-	if raw, ok, err := m.platform.KVGet(ctx, kvOAuthSecretKey); err == nil && ok && len(raw) >= 16 {
+	if raw, ok, err := m.platform.KVGet(ctx, kvOAuthSecretKey); err != nil {
+		return nil, errors.New("oauth state store unavailable")
+	} else if ok && len(raw) >= 16 {
 		return raw, nil
 	}
-	if raw, ok, err := m.platform.KVGet(ctx, legacyOAuthSecretKey); err == nil && ok && len(raw) >= 16 {
-		_ = m.platform.KVPut(ctx, kvOAuthSecretKey, raw, 0)
-		_ = m.platform.KVDelete(ctx, legacyOAuthSecretKey)
-		return raw, nil
+	if raw, ok, err := m.platform.KVGet(ctx, legacyOAuthSecretKey); err != nil {
+		return nil, errors.New("oauth state store unavailable")
+	} else if ok && len(raw) >= 16 {
+		if err := m.platform.KVPut(ctx, kvOAuthSecretKey, raw, 0); err != nil {
+			return nil, err
+		}
+		got, ok, err := m.platform.KVGet(ctx, kvOAuthSecretKey)
+		if err != nil || !ok || len(got) < 16 {
+			return nil, errors.New("oauth state store unavailable")
+		}
+		if err := m.platform.KVDelete(ctx, legacyOAuthSecretKey); err != nil {
+			return nil, err
+		}
+		return got, nil
 	}
 	sec := m.platform.RandomBytes(32)
 	if len(sec) < 16 {
 		return nil, errors.New("failed to generate oauth state secret")
 	}
-	_ = m.platform.KVPut(ctx, kvOAuthSecretKey, sec, 0)
-	return sec, nil
+	if err := m.platform.KVPut(ctx, kvOAuthSecretKey, sec, 0); err != nil {
+		return nil, err
+	}
+	// Read back and adopt whatever is stored: if a concurrent initializer
+	// overwrote our value, both instances must sign with the same secret.
+	got, ok, err := m.platform.KVGet(ctx, kvOAuthSecretKey)
+	if err != nil || !ok || len(got) < 16 {
+		return nil, errors.New("oauth state store unavailable")
+	}
+	return got, nil
 }
 
 func validateOAuthRedirectURI(raw string) error {
@@ -178,6 +207,19 @@ func (m *BYOOAuthManager) GetApp(ctx context.Context, provider string, cfg Plugi
 			}, nil
 		}
 	}
+	// A provider explicitly disabled in admin config must never be served
+	// from legacy KV entries, which would resurrect a disabled OAuth app
+	// (X-9f86e84668 / X-bdd28e0335).
+	switch prov {
+	case ProviderGmail:
+		if !cfg.GoogleEnabled {
+			return nil, errors.New("oauth app not configured or disabled")
+		}
+	case ProviderMSGraph:
+		if !cfg.MSGraphEnabled {
+			return nil, errors.New("oauth app not configured or disabled")
+		}
+	}
 	// Fallback to legacy KV entries when admin config_schema has not configured this provider.
 	if raw, ok, err := m.platform.KVGet(ctx, kvOAuthAppPrefix+prov); err == nil && ok && len(raw) > 0 {
 		var app OAuthAppConfig
@@ -218,13 +260,20 @@ func (m *BYOOAuthManager) StartAuth(ctx context.Context, mailboxID int64, cfg Pl
 
 	now := m.platform.NowUnix()
 	nonce := hex.EncodeToString(m.platform.RandomBytes(12))
+	// PKCE S256: the verifier is bound into the HMAC-signed state so the
+	// authorization code can only be exchanged by the flow that started it
+	// (X-bbea6291ef).
+	verifier := base64.RawURLEncoding.EncodeToString(m.platform.RandomBytes(48))
+	challengeSum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(challengeSum[:])
 	stateObj := oauthStatePayload{
-		MailboxID:   mailboxID,
-		Provider:    prov,
-		RedirectURI: redirectURI,
-		Nonce:       nonce,
-		IssuedAt:    now,
-		ExpiresAt:   now + defaultStateTTL,
+		MailboxID:    mailboxID,
+		Provider:     prov,
+		RedirectURI:  redirectURI,
+		Nonce:        nonce,
+		IssuedAt:     now,
+		ExpiresAt:    now + defaultStateTTL,
+		CodeVerifier: verifier,
 	}
 	stateRaw, _ := json.Marshal(stateObj)
 	secret, err := m.stateSecret(ctx)
@@ -241,6 +290,8 @@ func (m *BYOOAuthManager) StartAuth(ctx context.Context, mailboxID int64, cfg Pl
 	q.Set("redirect_uri", redirectURI)
 	q.Set("response_type", "code")
 	q.Set("state", stateStr)
+	q.Set("code_challenge", challenge)
+	q.Set("code_challenge_method", "S256")
 
 	var authBase string
 	if prov == ProviderGmail {
@@ -347,6 +398,12 @@ func (m *BYOOAuthManager) ExchangeCode(ctx context.Context, cfg PluginConfig, st
 	if app.ClientSecret != "" {
 		form.Set("client_secret", app.ClientSecret)
 	}
+	// PKCE: the verifier must match the challenge bound to this flow's state
+	// (X-bbea6291ef). Reject callbacks whose state predates PKCE.
+	if strings.TrimSpace(st.CodeVerifier) == "" {
+		return nil, errors.New("oauth state missing pkce verifier")
+	}
+	form.Set("code_verifier", st.CodeVerifier)
 	return m.postTokenForm(ctx, tokenURL, form)
 }
 

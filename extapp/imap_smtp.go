@@ -325,7 +325,7 @@ func (c *IMAPSMTPClient) SendMessage(ctx context.Context, from string, sendReq S
 	return nil
 }
 
-func (c *IMAPSMTPClient) SyncDelta(ctx context.Context, folder string, cursor SyncCursorState, limit int, sinceUnix int64) ([]MessageSummary, SyncCursorState, error) {
+func (c *IMAPSMTPClient) SyncDelta(ctx context.Context, folder string, cursor SyncCursorState, limit int, sinceUnix int64) ([]MessageSummary, SyncCursorState, bool, error) {
 	if folder == "" {
 		folder = "INBOX"
 	}
@@ -336,13 +336,18 @@ func (c *IMAPSMTPClient) SyncDelta(ctx context.Context, folder string, cursor Sy
 	req.Limit = limit
 	resp, err := c.platform.MailIMAPOp(ctx, req)
 	if err != nil {
-		return nil, cursor, err
+		return nil, cursor, false, err
 	}
 	if !resp.OK {
-		return nil, cursor, errors.New(resp.Error)
+		return nil, cursor, false, errors.New(resp.Error)
 	}
+	// A UIDVALIDITY change or an empty cursor means the folder generation is
+	// unknown: the caller must replace, not merge, the stored index
+	// (X-3cdab7fdaf / X-d2ff665cd6).
+	uidValidityChanged := resp.UIDValidity != 0 && resp.UIDValidity != cursor.UIDValidity
+	fullResync := uidValidityChanged || (cursor.LastUID == 0 && cursor.UIDValidity == 0)
 	maxUID := cursor.LastUID
-	if resp.UIDValidity != 0 && resp.UIDValidity != cursor.UIDValidity {
+	if uidValidityChanged {
 		maxUID = 0
 	}
 	initialSync := cursor.LastUID == 0 && sinceUnix > 0
@@ -365,7 +370,7 @@ func (c *IMAPSMTPClient) SyncDelta(ctx context.Context, folder string, cursor Sy
 		LastUID:     maxUID,
 		UpdatedUnix: c.platform.NowUnix(),
 	}
-	return msgs, next, nil
+	return msgs, next, fullResync, nil
 }
 
 type imapFolderGeneration struct {

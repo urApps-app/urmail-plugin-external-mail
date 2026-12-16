@@ -224,7 +224,7 @@ func parseRawRFC2822Detail(raw []byte, summary MessageSummary) MessageDetail {
 
 	ct := hdr.Get("Content-Type")
 	cte := hdr.Get("Content-Transfer-Encoding")
-	extractBodyParts(ct, cte, msg.Body, &detail)
+	extractBodyParts(ct, cte, msg.Body, &detail, &mimeParseState{})
 	return detail
 }
 
@@ -350,7 +350,30 @@ func decodeTextCharset(raw []byte, contentType string) string {
 	return string(raw)
 }
 
-func extractBodyParts(contentType, cte string, body io.Reader, detail *MessageDetail) {
+// MIME parse resource bounds for attacker-controlled emails (F-277a7e1152).
+const (
+	maxMIMEDepth         = 10
+	maxMIMEAttachments   = 64
+	maxMIMETextBodyBytes = 8 << 20 // total decoded text across all parts
+)
+
+// mimeParseState tracks nesting depth, attachment count, and decoded text
+// volume so a hostile multipart tree cannot exhaust memory or stack.
+type mimeParseState struct {
+	depth       int
+	attachments int
+	bodyBytes   int
+}
+
+func extractBodyParts(contentType, cte string, body io.Reader, detail *MessageDetail, st *mimeParseState) {
+	if st == nil {
+		st = &mimeParseState{}
+	}
+	if st.depth >= maxMIMEDepth {
+		// Drop content beyond the nesting cap instead of recursing further.
+		_, _ = io.Copy(io.Discard, io.LimitReader(body, 1<<20))
+		return
+	}
 	if contentType == "" {
 		contentType = "text/plain"
 	}
@@ -366,6 +389,8 @@ func extractBodyParts(contentType, cte string, body io.Reader, detail *MessageDe
 		if boundary == "" {
 			return
 		}
+		st.depth++
+		defer func() { st.depth-- }()
 		mr := multipart.NewReader(body, boundary)
 		for {
 			part, err := mr.NextPart()
@@ -376,6 +401,11 @@ func extractBodyParts(contentType, cte string, body io.Reader, detail *MessageDe
 			partCTE := part.Header.Get("Content-Transfer-Encoding")
 			disp := part.Header.Get("Content-Disposition")
 			if part.FileName() != "" || strings.HasPrefix(strings.ToLower(disp), "attachment") {
+				if st.attachments >= maxMIMEAttachments {
+					_, _ = io.Copy(io.Discard, io.LimitReader(part, 1<<20))
+					continue
+				}
+				st.attachments++
 				data, _ := io.ReadAll(io.LimitReader(part, 10<<20))
 				detail.HasAttachments = true
 				detail.Attachments = append(detail.Attachments, AttachmentMeta{
@@ -388,12 +418,21 @@ func extractBodyParts(contentType, cte string, body io.Reader, detail *MessageDe
 				})
 				continue
 			}
-			extractBodyParts(partCT, partCTE, part, detail)
+			extractBodyParts(partCT, partCTE, part, detail, st)
 		}
 		return
 	}
 
 	decoded := decodeTransferBody(cte, body)
+	// Total decoded text is bounded across the whole message.
+	if st.bodyBytes+len(decoded) > maxMIMETextBodyBytes {
+		if st.bodyBytes < maxMIMETextBodyBytes {
+			decoded = decoded[:maxMIMETextBodyBytes-st.bodyBytes]
+		} else {
+			decoded = nil
+		}
+	}
+	st.bodyBytes += len(decoded)
 	switch mediaType {
 	case "text/plain":
 		if detail.TextBody == "" {
@@ -439,7 +478,7 @@ func extractAttachmentFromRFC2822(raw []byte, partID string) (*AttachmentDownloa
 		return nil, err
 	}
 	attIdx := 0
-	found, err := findAttachmentPart(msg.Header.Get("Content-Type"), msg.Body, partID, &attIdx)
+	found, err := findAttachmentPart(msg.Header.Get("Content-Type"), msg.Body, partID, &attIdx, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +488,10 @@ func extractAttachmentFromRFC2822(raw []byte, partID string) (*AttachmentDownloa
 	return found, nil
 }
 
-func findAttachmentPart(contentType string, body io.Reader, targetPartID string, attIdx *int) (*AttachmentDownload, error) {
+func findAttachmentPart(contentType string, body io.Reader, targetPartID string, attIdx *int, depth int) (*AttachmentDownload, error) {
+	if depth >= maxMIMEDepth {
+		return nil, nil
+	}
 	if contentType == "" {
 		return nil, nil
 	}
@@ -494,7 +536,7 @@ func findAttachmentPart(contentType string, body io.Reader, targetPartID string,
 			}
 			continue
 		}
-		if found, err := findAttachmentPart(partCT, part, targetPartID, attIdx); err != nil || found != nil {
+		if found, err := findAttachmentPart(partCT, part, targetPartID, attIdx, depth+1); err != nil || found != nil {
 			return found, err
 		}
 	}

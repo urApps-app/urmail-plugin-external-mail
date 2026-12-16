@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -58,12 +59,33 @@ func (p *WASMPlugin) OnMCPTool(ctx context.Context, req plugingo.ProviderRequest
 	case "read_message":
 		return p.mcpReadMessage(ctx, req.MailboxID, argsRaw)
 	case "send_message":
+		// Sending mutates mailbox state: the caller must hold the send scope,
+		// not just read (F-3416e581ae).
+		if !mcpCallerHasScope(req, "source.mail:send") {
+			return plugingo.ProviderResponse{Error: "FORBIDDEN"}
+		}
 		return p.mcpSendMessage(ctx, req.MailboxID, argsRaw)
 	case "delete_message":
+		// Deleting mutates mailbox state: the caller must hold the write
+		// scope, not just read (F-3416e581ae).
+		if !mcpCallerHasScope(req, "source.mail:write") {
+			return plugingo.ProviderResponse{Error: "FORBIDDEN"}
+		}
 		return p.mcpDeleteMessage(ctx, req.MailboxID, argsRaw)
 	default:
 		return plugingo.ProviderResponse{Error: "UNKNOWN_TOOL"}
 	}
+}
+
+// mcpCallerHasScope reports whether the calling MCP token carries the scope.
+// When the host supplies no caller-scope information the core-level approved
+// scope gate still applies; any supplied list must contain the required
+// scope (F-3416e581ae).
+func mcpCallerHasScope(req plugingo.ProviderRequest, scope string) bool {
+	if len(req.CallerScopes) == 0 && !req.EnforceCallerScopes {
+		return true
+	}
+	return slices.Contains(req.CallerScopes, scope)
 }
 
 func mcpSuccess(text string, structured any) plugingo.ProviderResponse {
@@ -100,6 +122,12 @@ func mapHTTPStatusToMCPError(status int) string {
 }
 
 func (p *WASMPlugin) mcpCallInternal(ctx context.Context, mailboxID int64, method, path, query string, body any) (int, []byte) {
+	// Recheck the source.mail grant immediately before dispatch: a revocation
+	// that lands between the OnMCPTool entry check and this call must still
+	// stop the operation (X-558f7511da).
+	if !p.sync.mailboxSourceEnabled(ctx, mailboxID) {
+		return http.StatusForbidden, nil
+	}
 	var bodyB64 string
 	if body != nil {
 		raw, err := json.Marshal(body)

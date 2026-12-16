@@ -17,6 +17,12 @@ func (p *WASMPlugin) OnSource(ctx context.Context, req plugingo.ProviderRequest)
 	if req.Contract != plugingo.ProviderMailSource || req.ID != "external-mail" || req.MailboxID <= 0 {
 		return plugingo.ProviderResponse{Error: "SOURCE_FORBIDDEN"}
 	}
+	// Verify the mailbox source.mail grant is still active before serving any
+	// operation; a revoked grant must yield SOURCE_FORBIDDEN even though the
+	// internal HTTP dispatcher would also refuse (X-1549a1f1ea).
+	if !p.sync.mailboxSourceEnabled(ctx, req.MailboxID) {
+		return plugingo.ProviderResponse{Error: "SOURCE_FORBIDDEN"}
+	}
 	var in struct {
 		AccountID string `json:"account_id"`
 		Folder    string `json:"folder"`

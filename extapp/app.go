@@ -32,27 +32,38 @@ func NewWASMPlugin(platform Platform) (*WASMPlugin, error) {
 	}, nil
 }
 
+// denySafeConfig returns operational defaults with user binding disabled, so
+// a failed or unreadable admin config can never re-open binding
+// (X-8133ce28b1).
+func denySafeConfig() PluginConfig {
+	deny := false
+	return PluginConfig{
+		SyncIntervalSeconds: DefaultSyncIntervalSec,
+		SyncWindowDays:      DefaultSyncWindowDays,
+		BodyCacheTTLSeconds: DefaultBodyCacheTTLSec,
+		AllowUserBinding:    &deny,
+	}
+}
+
 func (p *WASMPlugin) loadConfig(ctx context.Context) PluginConfig {
 	resp, err := p.platform.HostAPICall(ctx, plugingo.HostAPICallRequest{
 		Method: http.MethodGet,
 		Path:   "/api/plugin/v1/self/config",
 	})
 	if err != nil || resp.Status < 200 || resp.Status >= 300 {
-		return PluginConfig{
-			SyncIntervalSeconds: DefaultSyncIntervalSec,
-			SyncWindowDays:      DefaultSyncWindowDays,
-			BodyCacheTTLSeconds: DefaultBodyCacheTTLSec,
-		}
+		// Fail closed: without a readable admin config, binding is disabled
+		// (X-8133ce28b1).
+		return denySafeConfig()
 	}
 	raw, err := decodeB64(resp.BodyB64)
 	if err != nil {
-		return PluginConfig{}
+		return denySafeConfig()
 	}
 	var wrap struct {
 		Config PluginConfig `json:"config"`
 	}
 	if err := json.Unmarshal(raw, &wrap); err != nil {
-		return PluginConfig{}
+		return denySafeConfig()
 	}
 	return wrap.Config
 }
@@ -100,15 +111,11 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		})
 
 	case method == http.MethodGet && path == "/oauth/apps":
-		var apps []OAuthAppConfig
-		for _, prov := range []string{ProviderGmail, ProviderMSGraph} {
-			if app, err := p.oauth.GetApp(ctx, prov, cfg); err == nil {
-				cp := *app
-				cp.ClientSecret = ""
-				apps = append(apps, cp)
-			}
-		}
-		return jsonMarshalResponse(http.StatusOK, map[string]any{"apps": apps})
+		// Global OAuth app configuration is admin data; the unauthenticated
+		// listing exposed client IDs and redirect URIs to any caller
+		// (X-359cd11f0f). Provider enabled flags belong on /status, which
+		// already publishes them.
+		return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": "route not found"})
 	}
 
 	if mailboxID <= 0 {
@@ -213,10 +220,17 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 				TokenExpiresUnix: p.platform.NowUnix() + tok.ExpiresIn,
 			}
 		}
+		// A grant revoked between the OAuth start and this callback must not
+		// yield a stored account or an initial sync (X-5ec2381b10).
+		if !p.sync.mailboxSourceEnabled(ctx, mailboxID) {
+			return jsonMarshalResponse(http.StatusForbidden, map[string]any{"error": "source mail access revoked"})
+		}
 		if err := p.sync.SaveAccount(ctx, &acct); err != nil {
 			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
 		}
-		_, _ = p.sync.SyncAccount(ctx, cfg, &acct)
+		if _, syncErr := p.sync.SyncAccount(ctx, cfg, &acct); syncErr != nil {
+			_ = syncErr // binding persisted; sync failures surface via account status
+		}
 		redacted := acct.Redact()
 		redacted.UnreadCount = p.sync.AccountUnreadCount(ctx, acct.MailboxID, acct.ID)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": redacted})
@@ -229,7 +243,11 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		redacted := make([]RedactedLinkedAccount, 0, len(accts))
 		for _, a := range accts {
 			r := a.Redact()
-			r.UnreadCount = p.sync.AccountUnreadCount(ctx, a.MailboxID, a.ID)
+			// A disabled account must not expose cached counters
+			// (X-730ea796ac).
+			if a.Enabled {
+				r.UnreadCount = p.sync.AccountUnreadCount(ctx, a.MailboxID, a.ID)
+			}
 			redacted = append(redacted, r)
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"accounts": redacted})
@@ -242,7 +260,7 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		if err := decodeReqJSON(req.BodyB64, &acct); err != nil {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
 		}
-		if msg := validateLinkedAccountInput(acct); msg != "" {
+		if msg := validateLinkedAccountInput(acct, cfg.AllowPrivateEndpoints); msg != "" {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": msg})
 		}
 		acct.ID = ""
@@ -251,6 +269,10 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		acct.LastSyncUnix = 0
 		acct.NextRetryUnix = 0
 		acct.LastError = ""
+		// The administrator sync window is policy, not a user preference: a
+		// per-account override supplied here would extend retention beyond it
+		// (X-1e22e364c3).
+		acct.SyncWindowDays = 0
 		if acct.Provider == "" {
 			acct.Provider = ProviderGenericIMAPSMTP
 		}
@@ -262,16 +284,29 @@ func (p *WASMPlugin) handleHTTP(ctx context.Context, req plugingo.HTTPRequest) p
 		return jsonMarshalResponse(http.StatusCreated, map[string]any{"account": acct.Redact()})
 
 	case method == http.MethodPost && path == "/accounts/test":
+		// The connection test performs live provider logins and must honor the
+		// same binding policy as account creation (F-a20e45fd8e).
+		if !cfg.IsUserBindingAllowed() {
+			return jsonMarshalResponse(http.StatusForbidden, map[string]any{
+				"error":       "external account binding is disabled",
+				"message_key": "plugin.external_mail.error.binding_disabled",
+			})
+		}
 		var acct LinkedAccount
 		if err := decodeReqJSON(req.BodyB64, &acct); err != nil {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
 		}
-		if msg := validateLinkedAccountInput(acct); msg != "" {
+		if msg := validateLinkedAccountInput(acct, cfg.AllowPrivateEndpoints); msg != "" {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": msg})
 		}
 		return p.handleTestAccount(ctx, acct)
 
 	case method == http.MethodGet && path == "/unified-inbox":
+		// Live mail data routes must verify the source.mail grant
+		// (X-22b28a82ba / X-614408e572).
+		if !p.sync.mailboxSourceEnabled(ctx, mailboxID) {
+			return jsonMarshalResponse(http.StatusForbidden, map[string]any{"error": "source mail access revoked"})
+		}
 		limit, _ := strconv.Atoi(query.Get("limit"))
 		offset, _ := strconv.Atoi(query.Get("offset"))
 		limit, offset = clampPaging(limit, offset)
@@ -367,12 +402,21 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		if err := decodeReqJSON(bodyB64, &patch); err != nil {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": safeErr(err)})
 		}
-		if msg := validatePatchInput(patch); msg != "" {
+		if msg := validatePatchInput(patch, cfg.AllowPrivateEndpoints); msg != "" {
 			return jsonMarshalResponse(http.StatusBadRequest, map[string]any{"error": msg})
 		}
-		applyAccountPatch(acct, patch)
+		identityChanged, foldersChanged := applyAccountPatch(acct, patch)
 		if err := p.sync.SaveAccount(ctx, acct); err != nil {
 			return jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
+		}
+		// A rebind to a different host/username or a changed folder set makes
+		// every cached index, folder list, cursor, and message body stale or
+		// unauthorized: purge them instead of serving old-binding data
+		// (X-d8e2cc9604).
+		if identityChanged || foldersChanged {
+			for _, prefix := range []string{kvFolderCachePrefix, kvIndexPrefix, kvCursorPrefix, kvBodyPrefix, kvRawBodyPrefix, kvFoldersListPrefix} {
+				_ = p.sync.deleteKeysByPrefixDrained(ctx, fmt.Sprintf("%s%d:%s:", prefix, mailboxID, acctID))
+			}
 		}
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"account": acct.Redact()})
 	}
@@ -380,6 +424,14 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	sub := ""
 	if len(parts) >= 2 {
 		sub = parts[1]
+	}
+
+	// Provider data operations (sync/folders/messages/attachments/send) read
+	// live external mail: verify the source.mail grant first. Binding
+	// management (PATCH/DELETE on the account itself) stays available so a
+	// revoked binding can still be removed (X-614408e572 / X-22b28a82ba).
+	if len(parts) > 1 && !p.sync.mailboxSourceEnabled(ctx, mailboxID) {
+		return jsonMarshalResponse(http.StatusForbidden, map[string]any{"error": "source mail access revoked"})
 	}
 
 	switch {
@@ -541,7 +593,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		if err := p.markAccountRead(ctx, acct, body.IDs, body.Read); err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
-		p.sync.UpdateLocalReadState(ctx, acct.MailboxID, acct.ID, body.IDs, body.Read)
+		p.sync.UpdateLocalReadState(ctx, cfg, acct.MailboxID, acct.ID, body.IDs, body.Read)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
 
 	case method == http.MethodPost && sub == "messages" && len(parts) == 3 && parts[2] == "star":
@@ -558,7 +610,7 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		if err := p.markAccountStarred(ctx, acct, body.IDs, body.Starred); err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
-		p.sync.UpdateLocalStarredState(ctx, acct.MailboxID, acct.ID, body.IDs, body.Starred)
+		p.sync.UpdateLocalStarredState(ctx, cfg, acct.MailboxID, acct.ID, body.IDs, body.Starred)
 		return jsonMarshalResponse(http.StatusOK, map[string]any{"ok": true})
 
 	case method == http.MethodPost && sub == "messages" && len(parts) == 3 && parts[2] == "delete":
@@ -787,6 +839,11 @@ func (p *WASMPlugin) checkBindingQuota(ctx context.Context, mailboxID int64, cfg
 		})
 		return &r
 	}
+	// Counting and the subsequent account save are serialized together with
+	// the index mutation so a concurrent create cannot slip past the quota
+	// (X-97d097a8d8 / X-3b7921b254).
+	p.sync.lockAccountIndex()
+	defer p.sync.unlockAccountIndex()
 	existing, err := p.sync.ListAccounts(ctx, mailboxID)
 	if err != nil {
 		r := jsonMarshalResponse(http.StatusInternalServerError, map[string]any{"error": safeErr(err)})
@@ -841,8 +898,11 @@ func (p *WASMPlugin) handleTestAccount(ctx context.Context, acct LinkedAccount) 
 	})
 }
 
-func applyAccountPatch(acct *LinkedAccount, patch PatchAccountRequest) {
-	identityChanged := false
+// applyAccountPatch applies a validated patch and reports whether the binding
+// identity (host/username) or the synced folder set changed, so the caller
+// can purge caches bound to the previous binding (X-d8e2cc9604).
+func applyAccountPatch(acct *LinkedAccount, patch PatchAccountRequest) (identityChanged, foldersChanged bool) {
+	identityChanged = false
 	if patch.DisplayName != nil {
 		acct.DisplayName = strings.TrimSpace(*patch.DisplayName)
 	}
@@ -850,6 +910,7 @@ func applyAccountPatch(acct *LinkedAccount, patch PatchAccountRequest) {
 		acct.Enabled = *patch.Enabled
 	}
 	if patch.SyncFolders != nil {
+		foldersChanged = !equalStringSlicesFold(acct.SyncFolders, *patch.SyncFolders)
 		acct.SyncFolders = *patch.SyncFolders
 	}
 	if patch.IMAPHost != nil {
@@ -917,6 +978,26 @@ func applyAccountPatch(acct *LinkedAccount, patch PatchAccountRequest) {
 		acct.NextRetryUnix = 0
 		acct.LastError = ""
 	}
+	return identityChanged, foldersChanged
+}
+
+// equalStringSlicesFold compares two string slices ignoring case and order.
+func equalStringSlicesFold(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	lower := make(map[string]int, len(a))
+	for _, s := range a {
+		lower[strings.ToLower(strings.TrimSpace(s))]++
+	}
+	for _, s := range b {
+		k := strings.ToLower(strings.TrimSpace(s))
+		lower[k]--
+		if lower[k] < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func parseBoolQuery(v string) bool {
@@ -957,6 +1038,60 @@ func decodeReqJSON(bodyB64 string, dst any) error {
 	return nil
 }
 
+// OnConfigChanged reapplies the retention policy to already-cached state so
+// a reduced body TTL or index cap takes effect immediately instead of
+// waiting for natural expiry (X-24d0650a27).
+func (p *WASMPlugin) OnConfigChanged(ctx context.Context) plugingo.StatusResponse {
+	cfg := p.loadConfig(ctx)
+	ttl := effectiveBodyTTL(cfg)
+	maxIndexed := cfg.EffectiveMaxIndexedMessagesPerFolder()
+	const listLimit = 200
+
+	// Re-put cached bodies with the new TTL.
+	for _, prefix := range []string{kvBodyPrefix, kvRawBodyPrefix} {
+		for {
+			keys, err := p.platform.KVList(ctx, prefix, listLimit)
+			if err != nil || len(keys) == 0 {
+				break
+			}
+			for _, k := range keys {
+				if raw, ok, getErr := p.platform.KVGet(ctx, k); getErr == nil && ok {
+					_ = p.platform.KVPut(ctx, k, raw, ttl)
+				}
+			}
+			if len(keys) < listLimit {
+				break
+			}
+		}
+	}
+
+	// Trim indexes beyond the configured cap.
+	for {
+		keys, err := p.platform.KVList(ctx, kvIndexPrefix, listLimit)
+		if err != nil || len(keys) == 0 {
+			break
+		}
+		for _, k := range keys {
+			raw, ok, getErr := p.platform.KVGet(ctx, k)
+			if getErr != nil || !ok {
+				continue
+			}
+			var msgs []MessageSummary
+			if json.Unmarshal(raw, &msgs) != nil || len(msgs) <= maxIndexed {
+				continue
+			}
+			trimmed := msgs[:maxIndexed]
+			if rawIdx, err := json.Marshal(trimmed); err == nil {
+				_ = p.platform.KVPut(ctx, k, rawIdx, 0)
+			}
+		}
+		if len(keys) < listLimit {
+			break
+		}
+	}
+	return plugingo.StatusResponse{OK: true}
+}
+
 // OnActivate handles the optional on_activate WASM lifecycle hook.
 func (p *WASMPlugin) OnActivate(ctx context.Context, timestamp int64) plugingo.StatusResponse {
 	if timestamp <= 0 {
@@ -966,11 +1101,63 @@ func (p *WASMPlugin) OnActivate(ctx context.Context, timestamp int64) plugingo.S
 	return plugingo.StatusResponse{OK: true}
 }
 
+// externalMailKVPrefixes enumerates every KV namespace the plugin writes so
+// a purge_data=true deactivation erases all stored tokens, accounts, indexes
+// and caches (F-ae06506ce6).
+var externalMailKVPrefixes = []string{
+	secretAccountPrefix,     // secret:acct:
+	kvAccountPrefix,         // acct:
+	kvMailboxAccountsPrefix, // mb_accts:
+	kvCursorPrefix,          // cursor:
+	kvIndexPrefix,           // idx:
+	kvBodyPrefix,            // body:
+	kvRawBodyPrefix,         // raw:
+	kvFolderCachePrefix,     // fcache:
+	kvFoldersListPrefix,     // flist:
+	kvOAuthUsedStatePrefix,  // oauth:state_used:
+	kvOAuthSecretKey,        // secret:oauth:state_secret (exact key)
+	kvOAuthAppPrefix,        // secret:oauth:app:
+	legacyOAuthAppPrefix,    // legacy oauth app entries
+	legacyOAuthSecretKey,    // legacy oauth state secret
+}
+
 // OnDeactivate handles the optional on_deactivate WASM lifecycle hook.
-func (p *WASMPlugin) OnDeactivate(ctx context.Context, timestamp int64) plugingo.StatusResponse {
+func (p *WASMPlugin) OnDeactivate(ctx context.Context, timestamp int64, purge bool) plugingo.StatusResponse {
 	if timestamp <= 0 {
 		timestamp = p.platform.NowUnix()
 	}
+	if purge {
+		if err := p.purgeAllData(ctx); err != nil {
+			p.platform.Log("warn", "external-mail purge_data incomplete", map[string]any{"error": safeErr(err)})
+		}
+	}
 	p.platform.Log("info", "external-mail plugin deactivated", map[string]any{"timestamp": timestamp})
 	return plugingo.StatusResponse{OK: true}
+}
+
+// purgeAllData drains every plugin KV namespace, looping until each prefix
+// returns fewer keys than the listing page.
+func (p *WASMPlugin) purgeAllData(ctx context.Context) error {
+	const listLimit = 100
+	var firstErr error
+	for _, prefix := range externalMailKVPrefixes {
+		for {
+			keys, err := p.platform.KVList(ctx, prefix, listLimit)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				break
+			}
+			for _, k := range keys {
+				if err := p.platform.KVDelete(ctx, k); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
+			if len(keys) < listLimit {
+				break
+			}
+		}
+	}
+	return firstErr
 }

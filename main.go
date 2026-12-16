@@ -189,7 +189,11 @@ func onConfigChanged() (rc int32) {
 			rc = plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: "internal panic"})
 		}
 	}()
-	return plugingo.OutputJSON(plugingo.StatusResponse{OK: true})
+	app, err := getPlugin()
+	if err != nil {
+		return plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: err.Error()})
+	}
+	return plugingo.OutputJSON(app.OnConfigChanged(context.Background()))
 }
 
 type lifecycleEventRequest struct {
@@ -231,7 +235,7 @@ func onDeactivate() (rc int32) {
 	if err != nil {
 		return plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: err.Error()})
 	}
-	return plugingo.OutputJSON(app.OnDeactivate(context.Background(), req.Timestamp))
+	return plugingo.OutputJSON(app.OnDeactivate(context.Background(), req.Timestamp, req.PurgeData))
 }
 
 func main() {}

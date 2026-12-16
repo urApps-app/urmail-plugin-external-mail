@@ -327,7 +327,7 @@ func TestSourceForbiddenAndIMAPSyncWindowDays(t *testing.T) {
 	}
 	ic := NewIMAPSMTPClient(plat, LinkedAccount{Email: "i@example.com"})
 	sinceUnix := plat.NowUnix() - 30*86400
-	msgs, nextCur, err := ic.SyncDelta(ctx, "INBOX", SyncCursorState{}, 50, sinceUnix)
+	msgs, nextCur, _, err := ic.SyncDelta(ctx, "INBOX", SyncCursorState{}, 50, sinceUnix)
 	if err != nil {
 		t.Fatalf("IMAP SyncDelta: %v", err)
 	}
