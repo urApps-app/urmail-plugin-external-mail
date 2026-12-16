@@ -327,6 +327,14 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	if !validAccountID(acctID) {
 		return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": "account not found"})
 	}
+	// PATCH and DELETE manage existing bindings and must honor the same
+	// allow_user_binding policy as POST /accounts and the OAuth routes.
+	if len(parts) == 1 && (method == http.MethodPatch || method == http.MethodDelete) && !cfg.IsUserBindingAllowed() {
+		return jsonMarshalResponse(http.StatusForbidden, map[string]any{
+			"error":       "external account binding is disabled",
+			"message_key": "plugin.external_mail.error.binding_disabled",
+		})
+	}
 	acct, err := p.sync.getAccountForMailbox(ctx, mailboxID, acctID)
 	if err != nil || acct.MailboxID != mailboxID {
 		return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": "account not found"})
@@ -834,6 +842,7 @@ func (p *WASMPlugin) handleTestAccount(ctx context.Context, acct LinkedAccount) 
 }
 
 func applyAccountPatch(acct *LinkedAccount, patch PatchAccountRequest) {
+	identityChanged := false
 	if patch.DisplayName != nil {
 		acct.DisplayName = strings.TrimSpace(*patch.DisplayName)
 	}
@@ -844,7 +853,11 @@ func applyAccountPatch(acct *LinkedAccount, patch PatchAccountRequest) {
 		acct.SyncFolders = *patch.SyncFolders
 	}
 	if patch.IMAPHost != nil {
-		acct.IMAPHost = strings.TrimSpace(*patch.IMAPHost)
+		host := strings.TrimSpace(*patch.IMAPHost)
+		if host != acct.IMAPHost {
+			identityChanged = true
+		}
+		acct.IMAPHost = host
 	}
 	if patch.IMAPPort != nil {
 		acct.IMAPPort = *patch.IMAPPort
@@ -853,7 +866,11 @@ func applyAccountPatch(acct *LinkedAccount, patch PatchAccountRequest) {
 		acct.IMAPTLSMode = strings.TrimSpace(*patch.IMAPTLSMode)
 	}
 	if patch.SMTPHost != nil {
-		acct.SMTPHost = strings.TrimSpace(*patch.SMTPHost)
+		host := strings.TrimSpace(*patch.SMTPHost)
+		if host != acct.SMTPHost {
+			identityChanged = true
+		}
+		acct.SMTPHost = host
 	}
 	if patch.SMTPPort != nil {
 		acct.SMTPPort = *patch.SMTPPort
@@ -862,7 +879,24 @@ func applyAccountPatch(acct *LinkedAccount, patch PatchAccountRequest) {
 		acct.SMTPTLSMode = strings.TrimSpace(*patch.SMTPTLSMode)
 	}
 	if patch.Username != nil {
-		acct.Username = strings.TrimSpace(*patch.Username)
+		username := strings.TrimSpace(*patch.Username)
+		if username != acct.Username {
+			identityChanged = true
+		}
+		acct.Username = username
+	}
+	if identityChanged {
+		// Never carry stored credentials to a new host or username. The caller
+		// must re-supply credentials for the new binding; values supplied in this
+		// same patch are applied below and validated by the existing input checks.
+		acct.Password = ""
+		acct.AccessToken = ""
+		acct.RefreshToken = ""
+		acct.TokenExpiresUnix = 0
+		acct.AuthStatus = AuthStatusReauthRequired
+		acct.ConsecutiveFailures = 0
+		acct.NextRetryUnix = 0
+		acct.LastError = ""
 	}
 	credsUpdated := false
 	if patch.Password != nil && *patch.Password != "" {

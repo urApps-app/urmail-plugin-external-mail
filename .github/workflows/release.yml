@@ -1,22 +1,31 @@
 name: Release external-mail
 
+# Releases are cut only from v* tags whose commit is reachable from the
+# protected main branch. The job runs in the protected `release` environment,
+# which MUST require reviewer approval and restrict deployments to v* tags.
+# Never add workflow_dispatch or a branch trigger: any ref that can run this
+# workflow can reach the official signing key.
 on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
-  # Pinned urmail core ref used to build urmailctl (pack/sign). The core repository
-  # must carry this tag before any extension release is cut.
-  URMAILCTL_REF: v2.9.1
+  # Immutable urmail core commit used to build urmailctl (v2.9.1). Never use a
+  # mutable tag or branch here; update the full SHA deliberately after review.
+  URMAILCTL_REF: ceee880489918a9b04e18bc8aed410e947b5ac95
 
 jobs:
   release:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    # Protected environment: required reviewers plus a deployment tag rule that
+    # allows only v* tags. This gates the signing key and catalog token even if
+    # another trigger is ever added.
+    environment: release
     permissions:
       contents: write # create/upload the GitHub Release asset
     steps:
@@ -35,7 +44,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          # Full history and remote branches are needed to prove the tagged
+          # commit is reachable from main.
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify tagged commit belongs to protected main
+        run: |
+          set -euo pipefail
+          # A writer can push a v* tag at an unmerged branch commit. Only
+          # commits already merged into main may be built and signed.
+          RELEASE_COMMIT="$(git rev-parse --verify 'HEAD^{commit}')"
+          if ! git merge-base --is-ancestor "${RELEASE_COMMIT}" refs/remotes/origin/main; then
+            echo "::error::tagged commit ${RELEASE_COMMIT} is not reachable from protected main" >&2
+            exit 1
+          fi
+          echo "tagged commit ${RELEASE_COMMIT} is reachable from main"
 
       - name: Check tag matches manifest version
         if: startsWith(github.ref, 'refs/tags/')
@@ -81,6 +105,7 @@ jobs:
         run: go test -count=1 -race -v ./...
 
       - name: Pack and sign .urplug
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           URMAIL_OFFICIAL_SIGNING_KEY: ${{ secrets.URMAIL_OFFICIAL_SIGNING_KEY }}
         run: |
@@ -92,6 +117,9 @@ jobs:
           KEY_FILE="${RUNNER_TEMP}/signing.key"
           trap 'rm -f "${KEY_FILE}"' EXIT
           (umask 077 && printf '%s\n' "${URMAIL_OFFICIAL_SIGNING_KEY}" > "${KEY_FILE}")
+          # Pass the key to urmailctl by file path only; do not expose the
+          # secret in the environment of build/signing child processes.
+          unset URMAIL_OFFICIAL_SIGNING_KEY
           make pack URMAILCTL="${RUNNER_TEMP}/urmailctl" SIGNING_KEY="${KEY_FILE}"
 
       - name: Upload Release Asset

@@ -35,11 +35,9 @@ func NewMSGraphClient(platform Platform, baseURL, token string) *MSGraphClient {
 }
 
 func (m *MSGraphClient) doJSON(ctx context.Context, method, pathOrURL string, body any, dst any) error {
-	targetURL := pathOrURL
-	if !strings.HasPrefix(pathOrURL, "http://") && !strings.HasPrefix(pathOrURL, "https://") {
-		targetURL = m.baseURL + pathOrURL
-	} else if !strings.HasPrefix(pathOrURL, m.baseURL) {
-		return fmt.Errorf("msgraph cursor origin mismatch")
+	targetURL, err := m.resolveTargetURL(pathOrURL)
+	if err != nil {
+		return err
 	}
 	headers := map[string]string{
 		"Authorization": "Bearer " + m.token,
@@ -78,6 +76,37 @@ func (m *MSGraphClient) doJSON(ctx context.Context, method, pathOrURL string, bo
 		return json.Unmarshal(rawResp, dst)
 	}
 	return nil
+}
+
+// resolveTargetURL permits server-relative Graph paths and absolute Graph
+// URLs (such as @odata.nextLink values). Absolute URLs must use HTTPS, must
+// not carry userinfo, and must have exactly the same host as the configured
+// base URL; a raw prefix check would accept userinfo/host-confusion targets.
+func (m *MSGraphClient) resolveTargetURL(pathOrURL string) (string, error) {
+	u, err := url.Parse(pathOrURL)
+	if err != nil {
+		return "", fmt.Errorf("msgraph invalid request target")
+	}
+	if u.Scheme == "" && u.Host == "" {
+		return m.baseURL + pathOrURL, nil
+	}
+	base, err := url.Parse(m.baseURL)
+	if err != nil || base.Host == "" || !strings.EqualFold(base.Scheme, "https") {
+		return "", fmt.Errorf("msgraph cursor origin mismatch")
+	}
+	if !strings.EqualFold(u.Scheme, "https") || u.User != nil || !strings.EqualFold(u.Host, base.Host) {
+		return "", fmt.Errorf("msgraph cursor origin mismatch")
+	}
+	// Stay within the configured Graph API base path as well. This rejects
+	// authority-confusion forms such as base/v1.0@attacker.example that a raw
+	// prefix check (or a parser treating the path before '@' as userinfo) would
+	// otherwise accept.
+	if basePath := strings.TrimRight(base.Path, "/"); basePath != "" {
+		if u.Path != basePath && !strings.HasPrefix(u.Path, basePath+"/") {
+			return "", fmt.Errorf("msgraph cursor origin mismatch")
+		}
+	}
+	return u.String(), nil
 }
 
 type msGraphFolder struct {
