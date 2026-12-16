@@ -309,8 +309,8 @@ func (s *StoreAndSync) saveAccountWriteBack(ctx context.Context, acct *LinkedAcc
 }
 
 // deleteKeysByPrefixDrained loops KVList/KVDelete until a page returns fewer
-// keys than the limit, so deletion is not capped by a single page
-// (X-f20a381d03 / X-74d2121d07).
+// keys than the limit or a pass deletes zero keys (preventing infinite loops
+// when KVDelete fails on a full page) (X-f20a381d03 / X-74d2121d07).
 func (s *StoreAndSync) deleteKeysByPrefixDrained(ctx context.Context, prefix string) error {
 	const listLimit = 500
 	var firstErr error
@@ -322,12 +322,17 @@ func (s *StoreAndSync) deleteKeysByPrefixDrained(ctx context.Context, prefix str
 			}
 			break
 		}
+		deletedCount := 0
 		for _, k := range keys {
-			if err := s.platform.KVDelete(ctx, k); err != nil && firstErr == nil {
-				firstErr = err
+			if err := s.platform.KVDelete(ctx, k); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
+			deletedCount++
 		}
-		if len(keys) < listLimit {
+		if deletedCount == 0 || len(keys) < listLimit {
 			break
 		}
 	}
@@ -490,33 +495,30 @@ func (s *StoreAndSync) GetCachedBody(ctx context.Context, mailboxID int64, accou
 
 // isMessageIndexed reports whether nativeID is still present in any folder
 // index of the account. Unknown state (listing errors) fails closed.
+// Uses a single bounded KVList call because KVList has no pagination cursor.
 func (s *StoreAndSync) isMessageIndexed(ctx context.Context, mailboxID int64, accountID, nativeID string) bool {
-	const listLimit = 100
+	const listLimit = 500
 	prefix := fmt.Sprintf("%s%d:%s:", kvIndexPrefix, mailboxID, accountID)
-	for {
-		keys, err := s.platform.KVList(ctx, prefix, listLimit)
-		if err != nil {
-			return false
+	keys, err := s.platform.KVList(ctx, prefix, listLimit)
+	if err != nil {
+		return false
+	}
+	for _, k := range keys {
+		raw, ok, getErr := s.platform.KVGet(ctx, k)
+		if getErr != nil || !ok {
+			continue
 		}
-		for _, k := range keys {
-			raw, ok, getErr := s.platform.KVGet(ctx, k)
-			if getErr != nil || !ok {
-				continue
-			}
-			var msgs []MessageSummary
-			if json.Unmarshal(raw, &msgs) != nil {
-				continue
-			}
-			for _, m := range msgs {
-				if m.ProviderNativeID == nativeID {
-					return true
-				}
-			}
+		var msgs []MessageSummary
+		if json.Unmarshal(raw, &msgs) != nil {
+			continue
 		}
-		if len(keys) < listLimit {
-			return false
+		for _, m := range msgs {
+			if m.ProviderNativeID == nativeID {
+				return true
+			}
 		}
 	}
+	return false
 }
 
 func (s *StoreAndSync) PutCachedBody(ctx context.Context, cfg PluginConfig, mailboxID int64, accountID, nativeID string, detail *MessageDetail) {
@@ -696,6 +698,8 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 		sinceUnix = 0
 	}
 	totalSynced := 0
+	anyFullResync := false
+	keepIDs := make(map[string]struct{})
 
 	for _, folder := range folders {
 		var cur SyncCursorState
@@ -780,13 +784,21 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 		_ = s.platform.KVPut(ctx, indexKVKey(acct.MailboxID, acct.ID, folder), rawIdx, 0)
 		rawCur, _ := json.Marshal(nextCur)
 		_ = s.platform.KVPut(ctx, cursorKVKey(acct.MailboxID, acct.ID, folder), rawCur, 0)
-		// After a full resync (UIDVALIDITY rotation, expired cursor, or empty
-		// cursor) purge cached bodies for native ids the fresh index no longer
-		// contains, so old-generation content cannot linger (X-d2ff665cd6).
+		for _, m := range merged {
+			keepIDs[m.ProviderNativeID] = struct{}{}
+		}
 		if fullResync {
-			s.purgeStaleFolderCaches(ctx, acct.MailboxID, acct.ID, merged)
+			anyFullResync = true
 		}
 		totalSynced += len(newMsgs)
+	}
+	// After all synced folders succeed, if at least one folder performed a full
+	// resync (UIDVALIDITY rotation, expired cursor, or empty cursor), purge
+	// cached bodies whose native IDs are absent from the union of all synced
+	// folders so old-generation content cannot linger without wiping other
+	// folders' cached bodies (X-d2ff665cd6).
+	if anyFullResync {
+		s.purgeStaleFolderCaches(ctx, acct.MailboxID, acct.ID, keepIDs)
 	}
 
 	acct.LastSyncUnix = s.platform.NowUnix()
@@ -801,29 +813,37 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 }
 
 // purgeStaleFolderCaches deletes cached body/raw-body entries for native ids
-// that the fresh merged index no longer contains, so provider deletions and
-// full resyncs cannot leave orphaned message content behind
-// (X-17fe585f0b / X-d2ff665cd6).
-func (s *StoreAndSync) purgeStaleFolderCaches(ctx context.Context, mailboxID int64, accountID string, keep []MessageSummary) {
-	keepSet := make(map[string]struct{}, len(keep))
-	for _, m := range keep {
-		keepSet[m.ProviderNativeID] = struct{}{}
+// not present in keepSet (the union of all synced folder indexes), so provider
+// deletions and full resyncs cannot leave orphaned message content behind
+// without wiping other folders' caches (X-17fe585f0b / X-d2ff665cd6).
+// Stops as soon as a pass deletes zero keys (or hits a bounded pass cap) so
+// KVList without a pagination cursor can never spin on kept keys.
+func (s *StoreAndSync) purgeStaleFolderCaches(ctx context.Context, mailboxID int64, accountID string, keepSet map[string]struct{}) {
+	const (
+		listLimit = 1000
+		maxPasses = 50
+	)
+	keepKeys := make(map[string]struct{}, len(keepSet)*2)
+	for nativeID := range keepSet {
+		keepKeys[bodyKVKey(mailboxID, accountID, nativeID)] = struct{}{}
+		keepKeys[rawBodyKVKey(mailboxID, accountID, nativeID)] = struct{}{}
 	}
-	const listLimit = 200
 	for _, prefix := range []string{kvBodyPrefix, kvRawBodyPrefix} {
 		accountPrefix := fmt.Sprintf("%s%d:%s:", prefix, mailboxID, accountID)
-		for {
+		for pass := 0; pass < maxPasses; pass++ {
 			keys, err := s.platform.KVList(ctx, accountPrefix, listLimit)
 			if err != nil || len(keys) == 0 {
 				break
 			}
+			deletedCount := 0
 			for _, k := range keys {
-				nativeID := strings.TrimPrefix(k, accountPrefix)
-				if _, ok := keepSet[nativeID]; !ok {
-					_ = s.platform.KVDelete(ctx, k)
+				if _, ok := keepKeys[k]; !ok {
+					if delErr := s.platform.KVDelete(ctx, k); delErr == nil {
+						deletedCount++
+					}
 				}
 			}
-			if len(keys) < listLimit {
+			if deletedCount == 0 || len(keys) < listLimit {
 				break
 			}
 		}

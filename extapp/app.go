@@ -362,9 +362,11 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	if !validAccountID(acctID) {
 		return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": "account not found"})
 	}
-	// PATCH and DELETE manage existing bindings and must honor the same
+	// PATCH modifies existing bindings and must honor the same
 	// allow_user_binding policy as POST /accounts and the OAuth routes.
-	if len(parts) == 1 && (method == http.MethodPatch || method == http.MethodDelete) && !cfg.IsUserBindingAllowed() {
+	// DELETE stays allowed so users can always disconnect/remove previously
+	// linked accounts even after an administrator disables new bindings.
+	if len(parts) == 1 && method == http.MethodPatch && !cfg.IsUserBindingAllowed() {
 		return jsonMarshalResponse(http.StatusForbidden, map[string]any{
 			"error":       "external account binding is disabled",
 			"message_key": "plugin.external_mail.error.binding_disabled",
@@ -1041,36 +1043,33 @@ func decodeReqJSON(bodyB64 string, dst any) error {
 // OnConfigChanged reapplies the retention policy to already-cached state so
 // a reduced body TTL or index cap takes effect immediately instead of
 // waiting for natural expiry (X-24d0650a27).
+// KVList has no pagination cursor and always returns the first N keys, so each
+// prefix is scanned in a single bounded pass to stay well within the host's
+// load/config-change deadline and never spin on unchanged keys.
 func (p *WASMPlugin) OnConfigChanged(ctx context.Context) plugingo.StatusResponse {
 	cfg := p.loadConfig(ctx)
 	ttl := effectiveBodyTTL(cfg)
 	maxIndexed := cfg.EffectiveMaxIndexedMessagesPerFolder()
-	const listLimit = 200
+	const (
+		bodyListLimit  = 100
+		indexListLimit = 200
+	)
 
-	// Re-put cached bodies with the new TTL.
+	// Re-put cached bodies with the new TTL (single bounded pass per prefix).
 	for _, prefix := range []string{kvBodyPrefix, kvRawBodyPrefix} {
-		for {
-			keys, err := p.platform.KVList(ctx, prefix, listLimit)
-			if err != nil || len(keys) == 0 {
-				break
-			}
-			for _, k := range keys {
-				if raw, ok, getErr := p.platform.KVGet(ctx, k); getErr == nil && ok {
-					_ = p.platform.KVPut(ctx, k, raw, ttl)
-				}
-			}
-			if len(keys) < listLimit {
-				break
+		keys, err := p.platform.KVList(ctx, prefix, bodyListLimit)
+		if err != nil || len(keys) == 0 {
+			continue
+		}
+		for _, k := range keys {
+			if raw, ok, getErr := p.platform.KVGet(ctx, k); getErr == nil && ok {
+				_ = p.platform.KVPut(ctx, k, raw, ttl)
 			}
 		}
 	}
 
-	// Trim indexes beyond the configured cap.
-	for {
-		keys, err := p.platform.KVList(ctx, kvIndexPrefix, listLimit)
-		if err != nil || len(keys) == 0 {
-			break
-		}
+	// Trim indexes beyond the configured cap (single bounded pass).
+	if keys, err := p.platform.KVList(ctx, kvIndexPrefix, indexListLimit); err == nil {
 		for _, k := range keys {
 			raw, ok, getErr := p.platform.KVGet(ctx, k)
 			if getErr != nil || !ok {
@@ -1084,9 +1083,6 @@ func (p *WASMPlugin) OnConfigChanged(ctx context.Context) plugingo.StatusRespons
 			if rawIdx, err := json.Marshal(trimmed); err == nil {
 				_ = p.platform.KVPut(ctx, k, rawIdx, 0)
 			}
-		}
-		if len(keys) < listLimit {
-			break
 		}
 	}
 	return plugingo.StatusResponse{OK: true}
@@ -1136,7 +1132,7 @@ func (p *WASMPlugin) OnDeactivate(ctx context.Context, timestamp int64, purge bo
 }
 
 // purgeAllData drains every plugin KV namespace, looping until each prefix
-// returns fewer keys than the listing page.
+// returns fewer keys than the listing page or a pass deletes zero keys.
 func (p *WASMPlugin) purgeAllData(ctx context.Context) error {
 	const listLimit = 100
 	var firstErr error
@@ -1149,12 +1145,17 @@ func (p *WASMPlugin) purgeAllData(ctx context.Context) error {
 				}
 				break
 			}
+			deletedCount := 0
 			for _, k := range keys {
-				if err := p.platform.KVDelete(ctx, k); err != nil && firstErr == nil {
-					firstErr = err
+				if err := p.platform.KVDelete(ctx, k); err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
 				}
+				deletedCount++
 			}
-			if len(keys) < listLimit {
+			if deletedCount == 0 || len(keys) < listLimit {
 				break
 			}
 		}

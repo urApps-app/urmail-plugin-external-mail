@@ -38,8 +38,9 @@ func seedPatchTestAccount(t *testing.T, p *WASMPlugin, mailboxID int64, id strin
 	return acct
 }
 
-// X-c8231781be: PATCH and DELETE are account management routes and must not
-// bypass the administrator's allow_user_binding=false policy.
+// X-c8231781be: PATCH modifies existing bindings and must not bypass the
+// administrator's allow_user_binding=false policy. DELETE stays allowed so
+// users can always disconnect/remove previously linked accounts.
 func TestAccountPatchAndDeleteRequireUserBinding(t *testing.T) {
 	plat := newMockPlatform()
 	plat.configJSON = `{"plugin_id":"external-mail","config":{"allow_user_binding":false}}`
@@ -69,17 +70,6 @@ func TestAccountPatchAndDeleteRequireUserBinding(t *testing.T) {
 		t.Fatalf("rejected PATCH mutated stored account: %+v", got)
 	}
 
-	status, out = callPluginHTTP(t, p, http.MethodDelete, "/v1/external/accounts/"+acct.ID, "", "1", nil)
-	if status != http.StatusForbidden {
-		t.Fatalf("DELETE with allow_user_binding=false: status = %d (%v), want 403", status, out)
-	}
-	if out["message_key"] != "plugin.external_mail.error.binding_disabled" {
-		t.Fatalf("DELETE missing binding_disabled message_key: %v", out)
-	}
-	if got, err = p.sync.GetAccount(ctx, acct.ID); err != nil {
-		t.Fatalf("account disappeared after rejected DELETE: %v", err)
-	}
-
 	// Listing existing accounts is not a binding-management action and stays available.
 	status, out = callPluginHTTP(t, p, http.MethodGet, "/v1/external/accounts", "", "1", nil)
 	if status != http.StatusOK {
@@ -88,6 +78,19 @@ func TestAccountPatchAndDeleteRequireUserBinding(t *testing.T) {
 	accounts, _ := out["accounts"].([]any)
 	if len(accounts) != 1 {
 		t.Fatalf("expected 1 surviving account, got %v", out["accounts"])
+	}
+
+	// DELETE remains allowed even when allow_user_binding=false so users can
+	// disconnect previously linked accounts.
+	status, out = callPluginHTTP(t, p, http.MethodDelete, "/v1/external/accounts/"+acct.ID, "", "1", nil)
+	if status != http.StatusOK {
+		t.Fatalf("DELETE with allow_user_binding=false: status = %d (%v), want 200", status, out)
+	}
+	if okVal, _ := out["ok"].(bool); !okVal {
+		t.Fatalf("DELETE response missing ok=true: %v", out)
+	}
+	if _, err = p.sync.GetAccount(ctx, acct.ID); err == nil {
+		t.Fatalf("account still exists after DELETE with allow_user_binding=false")
 	}
 }
 

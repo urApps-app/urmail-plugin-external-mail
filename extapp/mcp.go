@@ -59,16 +59,16 @@ func (p *WASMPlugin) OnMCPTool(ctx context.Context, req plugingo.ProviderRequest
 	case "read_message":
 		return p.mcpReadMessage(ctx, req.MailboxID, argsRaw)
 	case "send_message":
-		// Sending mutates mailbox state: the caller must hold the send scope,
-		// not just read (F-3416e581ae).
-		if !mcpCallerHasScope(req, "source.mail:send") {
+		// Sending mutates mailbox state: the caller must hold the send scope
+		// (or MCP app-tool write scope), not just read (F-3416e581ae).
+		if !mcpCallerHasScope(req, "source.mail:send", "apps:write") {
 			return plugingo.ProviderResponse{Error: "FORBIDDEN"}
 		}
 		return p.mcpSendMessage(ctx, req.MailboxID, argsRaw)
 	case "delete_message":
-		// Deleting mutates mailbox state: the caller must hold the write
-		// scope, not just read (F-3416e581ae).
-		if !mcpCallerHasScope(req, "source.mail:write") {
+		// Deleting mutates mailbox state: the caller must hold the write scope
+		// (or MCP app-tool destructive scope), not just read (F-3416e581ae).
+		if !mcpCallerHasScope(req, "source.mail:write", "apps:destructive") {
 			return plugingo.ProviderResponse{Error: "FORBIDDEN"}
 		}
 		return p.mcpDeleteMessage(ctx, req.MailboxID, argsRaw)
@@ -77,15 +77,20 @@ func (p *WASMPlugin) OnMCPTool(ctx context.Context, req plugingo.ProviderRequest
 	}
 }
 
-// mcpCallerHasScope reports whether the calling MCP token carries the scope.
-// When the host supplies no caller-scope information the core-level approved
-// scope gate still applies; any supplied list must contain the required
-// scope (F-3416e581ae).
-func mcpCallerHasScope(req plugingo.ProviderRequest, scope string) bool {
+// mcpCallerHasScope reports whether the calling MCP token carries any of the
+// accepted scopes. When the host supplies no caller-scope information the
+// core-level approved scope gate still applies; any supplied list must contain
+// at least one accepted scope (F-3416e581ae).
+func mcpCallerHasScope(req plugingo.ProviderRequest, accepted ...string) bool {
 	if len(req.CallerScopes) == 0 && !req.EnforceCallerScopes {
 		return true
 	}
-	return slices.Contains(req.CallerScopes, scope)
+	for _, scope := range accepted {
+		if slices.Contains(req.CallerScopes, scope) {
+			return true
+		}
+	}
+	return false
 }
 
 func mcpSuccess(text string, structured any) plugingo.ProviderResponse {
