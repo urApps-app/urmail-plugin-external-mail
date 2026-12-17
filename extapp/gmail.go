@@ -244,23 +244,42 @@ func (g *GmailClient) fetchMetadataList(ctx context.Context, ids []string) ([]Me
 		return []MessageSummary{}, nil
 	}
 	if len(ids) > 1 {
-		if msgs, err := g.batchFetchMetadata(ctx, ids); err == nil && len(msgs) > 0 {
-			return msgs, nil
+		if msgs, err := g.batchFetchMetadata(ctx, ids); err == nil && len(msgs) == len(ids) {
+			missing := map[string]int{}
+			for _, id := range ids {
+				missing[id]++
+			}
+			for _, msg := range msgs {
+				missing[msg.ProviderNativeID]--
+			}
+			complete := true
+			for _, n := range missing {
+				if n != 0 {
+					complete = false
+					break
+				}
+			}
+			if complete {
+				return msgs, nil
+			}
 		}
 	}
-	return g.fetchMetadataSequential(ctx, ids), nil
+	return g.fetchMetadataSequential(ctx, ids)
 }
 
-func (g *GmailClient) fetchMetadataSequential(ctx context.Context, ids []string) []MessageSummary {
+func (g *GmailClient) fetchMetadataSequential(ctx context.Context, ids []string) ([]MessageSummary, error) {
 	out := make([]MessageSummary, 0, len(ids))
 	for _, id := range ids {
 		var gm gmailMessage
 		if err := g.doJSON(ctx, http.MethodGet, "/users/me/messages/"+url.PathEscape(id)+"?"+gmailMetadataQuery, nil, &gm); err != nil {
-			continue
+			return nil, err
+		}
+		if gm.ID != id {
+			return nil, fmt.Errorf("gmail metadata mismatch")
 		}
 		out = append(out, gmailToSummary(gm))
 	}
-	return out
+	return out, nil
 }
 
 func (g *GmailClient) batchURL() string {
@@ -502,14 +521,22 @@ func (g *GmailClient) initialSync(ctx context.Context, folder string, limit int,
 	if sinceUnix > 0 {
 		query = fmt.Sprintf("after:%d", sinceUnix)
 	}
-	list, _, err := g.ListMessages(ctx, folder, query, "", limit)
-	if err != nil {
-		return nil, nil, "", false, err
-	}
 	var prof struct {
 		HistoryID string `json:"historyId"`
 	}
-	_ = g.doJSON(ctx, http.MethodGet, "/users/me/profile", nil, &prof)
+	if err := g.doJSON(ctx, http.MethodGet, "/users/me/profile", nil, &prof); err != nil {
+		return nil, nil, "", false, err
+	}
+	if prof.HistoryID == "" {
+		return nil, nil, "", false, fmt.Errorf("missing Gmail history baseline")
+	}
+	list, next, err := g.ListMessages(ctx, folder, query, "", limit)
+	if err != nil {
+		return nil, nil, "", false, err
+	}
+	if next != "" {
+		return nil, nil, "", false, errHistoryRestart
+	}
 	return list, nil, prof.HistoryID, true, nil
 }
 

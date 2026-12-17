@@ -275,3 +275,22 @@ func onMCPTool() (rc int32) {
 	}
 	return plugingo.OutputJSON(app.OnMCPTool(context.Background(), req))
 }
+
+func (sdkPlatform) KVPage(_ context.Context, prefix, cursor string, limit int) ([]string, string, error) {
+	page, err := plugingo.KVListPage(prefix, cursor, limit)
+	return page.Keys, page.NextCursor, err
+}
+
+func (sdkPlatform) KVPublish(_ context.Context, key string, value []byte, digest, guard string, ttl int64) error {
+	resp, err := plugingo.KVConditionalPut(plugingo.KVConditionalPutRequest{ConditionalKey: key, IfDigest: digest, ValueB64: base64.StdEncoding.EncodeToString(value), GuardKey: guard, TTLSeconds: ttl})
+	if err != nil {
+		return err
+	}
+	if resp.Error != "" {
+		return errors.New(resp.Error)
+	}
+	if !resp.OK {
+		return errors.New("conditional KV write unconfirmed")
+	}
+	return nil
+}

@@ -73,9 +73,9 @@ func TestOnConfigChangedBoundedSinglePass(t *testing.T) {
 	if !resp.OK {
 		t.Fatalf("OnConfigChanged returned OK=false: %+v", resp)
 	}
-	// Exactly 3 single-pass KVList calls: body:, raw:, idx:
-	if plat.kvListCalls != 3 {
-		t.Fatalf("OnConfigChanged made %d KVList calls, want 3", plat.kvListCalls)
+	// Scan body:, raw:, ix2: and the rollback-compatible idx: prefix once.
+	if plat.kvListCalls != 4 {
+		t.Fatalf("OnConfigChanged made %d KVList calls, want 4", plat.kvListCalls)
 	}
 
 	// Verify at least one rewritten body received the new TTL and one index was trimmed.
@@ -133,8 +133,8 @@ func TestIsMessageIndexedTerminatesWithoutLooping(t *testing.T) {
 	if p.sync.isMessageIndexed(ctx, 1, "acct1", "missing-id") {
 		t.Fatalf("expected missing-id not to be indexed")
 	}
-	if plat.kvListCalls != 1 {
-		t.Fatalf("isMessageIndexed made %d KVList calls, want 1", plat.kvListCalls)
+	if plat.kvListCalls != 2 {
+		t.Fatalf("isMessageIndexed made %d KVList calls, want 2", plat.kvListCalls)
 	}
 }
 

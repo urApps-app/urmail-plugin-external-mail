@@ -398,6 +398,11 @@ func (m *MSGraphClient) SendMessage(ctx context.Context, req SendMessageRequest)
 }
 
 func (m *MSGraphClient) SyncDelta(ctx context.Context, folder, cursor string, limit int, sinceUnix int64) (msgs []MessageSummary, deletedIDs []string, nextCursor string, err error) {
+	msgs, deletedIDs, nextCursor, _, err = m.deltaPage(ctx, folder, cursor, limit, sinceUnix)
+	return
+}
+
+func (m *MSGraphClient) deltaPage(ctx context.Context, folder, cursor string, limit int, sinceUnix int64) (msgs []MessageSummary, deletedIDs []string, nextCursor string, final bool, err error) {
 	if folder == "" {
 		folder = "Inbox"
 	}
@@ -419,7 +424,7 @@ func (m *MSGraphClient) SyncDelta(ctx context.Context, folder, cursor string, li
 		DeltaLink string           `json:"@odata.deltaLink"`
 	}
 	if err := m.doJSON(ctx, http.MethodGet, target, nil, &resp); err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", false, err
 	}
 	for _, gm := range resp.Value {
 		if gm.Removed != nil {
@@ -432,7 +437,10 @@ func (m *MSGraphClient) SyncDelta(ctx context.Context, folder, cursor string, li
 	if nextCursor == "" {
 		nextCursor = resp.NextLink
 	}
-	return msgs, deletedIDs, nextCursor, nil
+	if nextCursor == "" {
+		return nil, nil, "", false, fmt.Errorf("missing Graph continuation")
+	}
+	return msgs, deletedIDs, nextCursor, resp.DeltaLink != "", nil
 }
 
 func msGraphToSummary(gm msGraphMessage, folder string) MessageSummary {

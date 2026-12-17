@@ -68,6 +68,7 @@
   "plugin.external_mail.ui.reauthenticate": "重新授权",
   "plugin.external_mail.ui.sync": "同步",
   "plugin.external_mail.ui.syncing": "同步中...",
+  "plugin.external_mail.ui.sync_pending": "索引重建中，将自动继续同步。",
   "plugin.external_mail.ui.sync_done": "同步完成。",
   "plugin.external_mail.ui.enable": "启用",
   "plugin.external_mail.ui.disable": "停用",

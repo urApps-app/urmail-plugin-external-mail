@@ -372,6 +372,14 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 			"message_key": "plugin.external_mail.error.binding_disabled",
 		})
 	}
+	if len(parts) == 1 && method == http.MethodDelete {
+		if _, found, e := p.platform.KVGet(ctx, purgeKey(mailboxID, acctID)); e == nil && found {
+			if err := p.sync.DeleteAccount(ctx, mailboxID, acctID); err != nil {
+				return jsonMarshalResponse(503, map[string]any{"error": "cleanup pending"})
+			}
+			return jsonMarshalResponse(200, map[string]any{"ok": true})
+		}
+	}
 	acct, err := p.sync.getAccountForMailbox(ctx, mailboxID, acctID)
 	if err != nil || acct.MailboxID != mailboxID {
 		return jsonMarshalResponse(http.StatusNotFound, map[string]any{"error": "account not found"})
@@ -379,6 +387,14 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 	if len(parts) > 1 && !acct.Enabled {
 		return jsonMarshalResponse(http.StatusForbidden, map[string]any{"error": "account disabled"})
 	}
+	// Provider data operations (sync/folders/messages/attachments/send) read
+	// live external mail: verify the source.mail grant first. Binding
+	// management (PATCH/DELETE on the account itself) stays available so a
+	// revoked binding can still be removed (X-614408e572 / X-22b28a82ba).
+	if len(parts) > 1 && !p.sync.mailboxSourceEnabled(ctx, mailboxID) {
+		return jsonMarshalResponse(http.StatusForbidden, map[string]any{"error": "source mail access revoked"})
+	}
+
 	if len(parts) > 1 {
 		if err := p.sync.ensureFreshToken(ctx, cfg, acct); err != nil {
 			p.sync.recordSyncFailure(ctx, acct, err)
@@ -416,7 +432,8 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		// unauthorized: purge them instead of serving old-binding data
 		// (X-d8e2cc9604).
 		if identityChanged || foldersChanged {
-			for _, prefix := range []string{kvFolderCachePrefix, kvIndexPrefix, kvCursorPrefix, kvBodyPrefix, kvRawBodyPrefix, kvFoldersListPrefix} {
+			_ = p.platform.KVDelete(ctx, foldersListKVKey(mailboxID, acctID))
+			for _, prefix := range accountCachePrefixes {
 				_ = p.sync.deleteKeysByPrefixDrained(ctx, fmt.Sprintf("%s%d:%s:", prefix, mailboxID, acctID))
 			}
 		}
@@ -428,17 +445,12 @@ func (p *WASMPlugin) handleAccountSubroute(ctx context.Context, method, path str
 		sub = parts[1]
 	}
 
-	// Provider data operations (sync/folders/messages/attachments/send) read
-	// live external mail: verify the source.mail grant first. Binding
-	// management (PATCH/DELETE on the account itself) stays available so a
-	// revoked binding can still be removed (X-614408e572 / X-22b28a82ba).
-	if len(parts) > 1 && !p.sync.mailboxSourceEnabled(ctx, mailboxID) {
-		return jsonMarshalResponse(http.StatusForbidden, map[string]any{"error": "source mail access revoked"})
-	}
-
 	switch {
 	case method == http.MethodPost && sub == "sync":
 		count, err := p.sync.SyncAccount(ctx, cfg, acct)
+		if errors.Is(err, errRebuildPending) {
+			return jsonMarshalResponse(http.StatusAccepted, map[string]any{"pending": true, "synced": count})
+		}
 		if err != nil {
 			return jsonMarshalResponse(http.StatusBadGateway, map[string]any{"error": safeErr(err)})
 		}
@@ -822,6 +834,11 @@ func (p *WASMPlugin) OnAction(ctx context.Context, req plugingo.ActionRequest) (
 	if req.ActionID == "sync_now" {
 		cfg := p.loadConfig(ctx)
 		cfg.SyncIntervalSeconds = 0 // manual run: never throttled
+		if keys, e := p.sync.keys(ctx, kvDeniedPrefix); e == nil {
+			for _, key := range keys {
+				_ = p.platform.KVDelete(ctx, key)
+			}
+		}
 		synced, failed, skipped := p.sync.RunTickSync(ctx, cfg)
 		data, _ := json.Marshal(map[string]any{"synced": synced, "failed": failed, "skipped": skipped})
 		return plugingo.ActionResponse{
@@ -1043,45 +1060,48 @@ func decodeReqJSON(bodyB64 string, dst any) error {
 // OnConfigChanged reapplies the retention policy to already-cached state so
 // a reduced body TTL or index cap takes effect immediately instead of
 // waiting for natural expiry (X-24d0650a27).
-// KVList has no pagination cursor and always returns the first N keys, so each
-// prefix is scanned in a single bounded pass to stay well within the host's
-// load/config-change deadline and never spin on unchanged keys.
 func (p *WASMPlugin) OnConfigChanged(ctx context.Context) plugingo.StatusResponse {
 	cfg := p.loadConfig(ctx)
 	ttl := effectiveBodyTTL(cfg)
 	maxIndexed := cfg.EffectiveMaxIndexedMessagesPerFolder()
-	const (
-		bodyListLimit  = 100
-		indexListLimit = 200
-	)
-
-	// Re-put cached bodies with the new TTL (single bounded pass per prefix).
+	failed := func(err error) plugingo.StatusResponse { return plugingo.StatusResponse{Error: safeErr(err)} }
 	for _, prefix := range []string{kvBodyPrefix, kvRawBodyPrefix} {
-		keys, err := p.platform.KVList(ctx, prefix, bodyListLimit)
-		if err != nil || len(keys) == 0 {
-			continue
+		keys, err := p.sync.keys(ctx, prefix)
+		if err != nil {
+			return failed(err)
 		}
 		for _, k := range keys {
-			if raw, ok, getErr := p.platform.KVGet(ctx, k); getErr == nil && ok {
-				_ = p.platform.KVPut(ctx, k, raw, ttl)
+			raw, found, err := p.platform.KVGet(ctx, k)
+			if err != nil {
+				return failed(err)
+			}
+			if found {
+				parts := strings.SplitN(k, ":", 4)
+				if len(parts) != 4 {
+					return failed(errors.New("invalid cache key"))
+				}
+				mb, e := strconv.ParseInt(parts[1], 10, 64)
+				if e != nil {
+					return failed(e)
+				}
+				if err = p.sync.publish(ctx, k, raw, plugingo.KVDigest(raw, true), purgeKey(mb, parts[2]), ttl); err != nil {
+					return failed(err)
+				}
 			}
 		}
 	}
-
-	// Trim indexes beyond the configured cap (single bounded pass).
-	if keys, err := p.platform.KVList(ctx, kvIndexPrefix, indexListLimit); err == nil {
-		for _, k := range keys {
-			raw, ok, getErr := p.platform.KVGet(ctx, k)
-			if getErr != nil || !ok {
-				continue
-			}
-			var msgs []MessageSummary
-			if json.Unmarshal(raw, &msgs) != nil || len(msgs) <= maxIndexed {
-				continue
-			}
-			trimmed := msgs[:maxIndexed]
-			if rawIdx, err := json.Marshal(trimmed); err == nil {
-				_ = p.platform.KVPut(ctx, k, rawIdx, 0)
+	keys, err := p.sync.indexKeys(ctx, "")
+	if err != nil {
+		return failed(err)
+	}
+	for _, key := range keys {
+		idx, err := p.sync.readIndexKey(ctx, key)
+		if err != nil {
+			return failed(err)
+		}
+		if len(idx.messages) > maxIndexed {
+			if err = p.sync.writeIndex(ctx, idx, idx.messages[:maxIndexed], idx.head.Cursor, idx.head.Window, maxIndexed); err != nil {
+				return failed(err)
 			}
 		}
 	}
@@ -1101,6 +1121,7 @@ func (p *WASMPlugin) OnActivate(ctx context.Context, timestamp int64) plugingo.S
 // a purge_data=true deactivation erases all stored tokens, accounts, indexes
 // and caches (F-ae06506ce6).
 var externalMailKVPrefixes = []string{
+	kvHeadPrefix, kvBlockPrefix, kvPurgePrefix, kvDeniedPrefix, kvMaintenancePrefix, kvRebuildPrefix,
 	secretAccountPrefix,     // secret:acct:
 	kvAccountPrefix,         // acct:
 	kvMailboxAccountsPrefix, // mb_accts:
@@ -1125,39 +1146,19 @@ func (p *WASMPlugin) OnDeactivate(ctx context.Context, timestamp int64, purge bo
 	if purge {
 		if err := p.purgeAllData(ctx); err != nil {
 			p.platform.Log("warn", "external-mail purge_data incomplete", map[string]any{"error": safeErr(err)})
+			return plugingo.StatusResponse{Error: "cleanup incomplete"}
 		}
 	}
 	p.platform.Log("info", "external-mail plugin deactivated", map[string]any{"timestamp": timestamp})
 	return plugingo.StatusResponse{OK: true}
 }
 
-// purgeAllData drains every plugin KV namespace, looping until each prefix
-// returns fewer keys than the listing page or a pass deletes zero keys.
+// purgeAllData verifies that every plugin namespace has been drained.
 func (p *WASMPlugin) purgeAllData(ctx context.Context) error {
-	const listLimit = 100
 	var firstErr error
 	for _, prefix := range externalMailKVPrefixes {
-		for {
-			keys, err := p.platform.KVList(ctx, prefix, listLimit)
-			if err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-				break
-			}
-			deletedCount := 0
-			for _, k := range keys {
-				if err := p.platform.KVDelete(ctx, k); err != nil {
-					if firstErr == nil {
-						firstErr = err
-					}
-					continue
-				}
-				deletedCount++
-			}
-			if deletedCount == 0 || len(keys) < listLimit {
-				break
-			}
+		if err := p.sync.deleteKeysByPrefixDrained(ctx, prefix); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 	return firstErr

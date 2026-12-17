@@ -794,9 +794,10 @@
         if (account.enabled) {
           actions.appendChild(makeButton(tr("plugin.external_mail.ui.sync", "Sync"), "btn-sm", async function () {
             setStatus(tr("plugin.external_mail.ui.syncing", "Syncing..."), "");
-            await bridge.rpc("POST", path + "/sync", {});
+            const result = await bridge.rpc("POST", path + "/sync", {});
             await refresh();
-            setStatus(tr("plugin.external_mail.ui.sync_done", "Sync complete."), "ok");
+            if (result && result.pending) setStatus(tr("plugin.external_mail.ui.sync_pending", "Rebuilding the index. Sync will resume automatically."), "");
+            else setStatus(tr("plugin.external_mail.ui.sync_done", "Sync complete."), "ok");
           }));
         }
 

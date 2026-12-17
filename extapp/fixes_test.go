@@ -245,6 +245,8 @@ func TestOAuthReauthInPlaceStartBindingCheckTokenRefreshAndConfigPrecedence(t *t
 				Status:  200,
 				BodyB64: encodeB64([]byte(`{"emailAddress":"alice@gmail.com","historyId":"500"}`)),
 			}, nil
+		case strings.Contains(req.URL, "/users/me/history?"):
+			return plugingo.OutboundHTTPResponse{Status: 200, BodyB64: encodeB64([]byte(`{"history":[],"historyId":"501"}`))}, nil
 		case strings.Contains(req.URL, "/users/me/messages"):
 			return plugingo.OutboundHTTPResponse{
 				Status:  200,

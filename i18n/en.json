@@ -68,6 +68,7 @@
   "plugin.external_mail.ui.reauthenticate": "Re-authenticate",
   "plugin.external_mail.ui.sync": "Sync",
   "plugin.external_mail.ui.syncing": "Syncing...",
+  "plugin.external_mail.ui.sync_pending": "Rebuilding the index. Sync will resume automatically.",
   "plugin.external_mail.ui.sync_done": "Sync complete.",
   "plugin.external_mail.ui.enable": "Enable",
   "plugin.external_mail.ui.disable": "Disable",

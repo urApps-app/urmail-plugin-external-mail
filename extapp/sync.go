@@ -120,7 +120,7 @@ func (s *StoreAndSync) PutCachedFolders(ctx context.Context, mailboxID int64, ac
 		return
 	}
 	if raw, err := json.Marshal(folders); err == nil {
-		_ = s.platform.KVPut(ctx, foldersListKVKey(mailboxID, accountID), raw, folderCacheTTLSec)
+		s.cache(ctx, mailboxID, accountID, foldersListKVKey(mailboxID, accountID), raw, folderCacheTTLSec)
 	}
 }
 
@@ -148,14 +148,14 @@ func (s *StoreAndSync) PutCachedFolderPage(ctx context.Context, mailboxID int64,
 	if err != nil {
 		return
 	}
-	_ = s.platform.KVPut(ctx, folderCacheKVKey(mailboxID, accountID, folder), raw, folderCacheTTLSec)
+	s.cache(ctx, mailboxID, accountID, folderCacheKVKey(mailboxID, accountID, folder), raw, folderCacheTTLSec)
 }
 
 func (s *StoreAndSync) InvalidateAccountFolderCaches(ctx context.Context, mailboxID int64, accountID string, includeFolders bool) {
 	if includeFolders {
 		_ = s.platform.KVDelete(ctx, foldersListKVKey(mailboxID, accountID))
 	}
-	keys, err := s.platform.KVList(ctx, fmt.Sprintf("%s%d:%s:", kvFolderCachePrefix, mailboxID, accountID), 200)
+	keys, err := s.keys(ctx, fmt.Sprintf("%s%d:%s:", kvFolderCachePrefix, mailboxID, accountID))
 	if err != nil {
 		return
 	}
@@ -168,6 +168,10 @@ func (s *StoreAndSync) SaveAccount(ctx context.Context, acct *LinkedAccount) err
 	if acct.ID == "" {
 		acct.ID = hex.EncodeToString(s.platform.RandomBytes(8))
 	}
+	guard := purgeKey(acct.MailboxID, acct.ID)
+	if err := s.ensureLive(ctx, guard); err != nil {
+		return err
+	}
 	if acct.AuthStatus == "" {
 		acct.AuthStatus = AuthStatusOK
 	}
@@ -176,6 +180,12 @@ func (s *StoreAndSync) SaveAccount(ctx context.Context, acct *LinkedAccount) err
 		return err
 	}
 	if err := s.platform.KVPut(ctx, secretAccountKVKey(acct.ID), raw, 0); err != nil {
+		return err
+	}
+	if err := s.ensureLive(ctx, guard); err != nil {
+		if _, removed, check := s.platform.KVGet(ctx, guard); check == nil && removed {
+			_ = s.platform.KVDelete(ctx, secretAccountKVKey(acct.ID))
+		}
 		return err
 	}
 	_ = s.platform.KVDelete(ctx, accountKVKey(acct.ID))
@@ -197,56 +207,81 @@ func (s *StoreAndSync) loadMailboxAccountIndex(ctx context.Context, mailboxID in
 	return ids, true, nil
 }
 
-func (s *StoreAndSync) saveMailboxAccountIndex(ctx context.Context, mailboxID int64, ids []string) error {
-	if ids == nil {
-		ids = []string{}
+// Account owners may have several independent WASM instances. Serialize
+// membership changes against the observed bytes, never a process-local copy.
+func (s *StoreAndSync) updateMembership(ctx context.Context, mailboxID int64, id string, add bool) error {
+	s.acctMu.Lock()
+	defer s.acctMu.Unlock()
+	key := mailboxAccountsKVKey(mailboxID)
+	for range 3 {
+		raw, ok, err := s.platform.KVGet(ctx, key)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		if !ok {
+			if !add {
+				return nil
+			}
+			existing, e := s.scanAccountsForMailbox(ctx, mailboxID)
+			if e != nil {
+				return e
+			}
+			for _, acct := range existing {
+				ids = append(ids, acct.ID)
+			}
+		} else if err := json.Unmarshal(raw, &ids); err != nil {
+			return err
+		}
+		var guard string
+		if add {
+			guard = purgeKey(mailboxID, id)
+		}
+		filtered := make([]string, 0, len(ids)+1)
+		found := false
+		for _, entry := range ids {
+			if entry == id {
+				found = true
+				if !add {
+					continue
+				}
+			}
+			filtered = append(filtered, entry)
+		}
+		if found == add && ok {
+			if add {
+				return s.ensureLive(ctx, guard)
+			}
+			return nil
+		}
+		if add && !found {
+			filtered = append(filtered, id)
+		}
+		data, e := json.Marshal(filtered)
+		if e != nil {
+			return e
+		}
+		err = s.publish(ctx, key, data, plugingo.KVDigest(raw, ok), guard, 0)
+		if err == nil || err.Error() != "KV_CONFLICT" {
+			return err
+		}
 	}
-	raw, err := json.Marshal(ids)
-	if err != nil {
-		return err
-	}
-	return s.platform.KVPut(ctx, mailboxAccountsKVKey(mailboxID), raw, 0)
+	return fmt.Errorf("account membership changed concurrently")
 }
 
 func (s *StoreAndSync) addAccountToMailboxIndex(ctx context.Context, mailboxID int64, id string) error {
-	s.acctMu.Lock()
-	defer s.acctMu.Unlock()
-	ids, ok, err := s.loadMailboxAccountIndex(ctx, mailboxID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		// Migrate any existing accounts for this mailbox before adding the new ID.
-		existing, err := s.scanAccountsForMailbox(ctx, mailboxID)
-		if err == nil {
-			for _, a := range existing {
-				ids = append(ids, a.ID)
-			}
-		}
-	}
-	for _, existingID := range ids {
-		if existingID == id {
-			return s.saveMailboxAccountIndex(ctx, mailboxID, ids)
-		}
-	}
-	ids = append(ids, id)
-	return s.saveMailboxAccountIndex(ctx, mailboxID, ids)
+	return s.updateMembership(ctx, mailboxID, id, true)
 }
 
 func (s *StoreAndSync) removeAccountFromMailboxIndex(ctx context.Context, mailboxID int64, id string) error {
-	s.acctMu.Lock()
-	defer s.acctMu.Unlock()
-	ids, ok, err := s.loadMailboxAccountIndex(ctx, mailboxID)
-	if err != nil || !ok {
-		return err
+	return s.updateMembership(ctx, mailboxID, id, false)
+}
+
+func (s *StoreAndSync) cache(ctx context.Context, mailboxID int64, id, key string, raw []byte, ttl int64) {
+	previous, exists, err := s.platform.KVGet(ctx, key)
+	if err == nil {
+		_ = s.publish(ctx, key, raw, plugingo.KVDigest(previous, exists), purgeKey(mailboxID, id), ttl)
 	}
-	filtered := make([]string, 0, len(ids))
-	for _, existingID := range ids {
-		if existingID != id {
-			filtered = append(filtered, existingID)
-		}
-	}
-	return s.saveMailboxAccountIndex(ctx, mailboxID, filtered)
 }
 
 func (s *StoreAndSync) GetAccount(ctx context.Context, id string) (*LinkedAccount, error) {
@@ -255,7 +290,10 @@ func (s *StoreAndSync) GetAccount(ctx context.Context, id string) (*LinkedAccoun
 
 func (s *StoreAndSync) getAccountForMailbox(ctx context.Context, mailboxID int64, id string) (*LinkedAccount, error) {
 	raw, ok, err := s.platform.KVGet(ctx, secretAccountKVKey(id))
-	if err != nil || !ok || len(raw) == 0 {
+	if err != nil {
+		return nil, err
+	}
+	if !ok || len(raw) == 0 {
 		// Graceful fallback for legacy acct:<id> entries.
 		raw, ok, err = s.platform.KVGet(ctx, accountKVKey(id))
 		if err != nil {
@@ -271,6 +309,9 @@ func (s *StoreAndSync) getAccountForMailbox(ctx context.Context, mailboxID int64
 	}
 	if mailboxID > 0 && acct.MailboxID != mailboxID {
 		return nil, fmt.Errorf("account not found")
+	}
+	if err := s.ensureLive(ctx, purgeKey(acct.MailboxID, acct.ID)); err != nil {
+		return nil, err
 	}
 	if err := decryptAccountCredentials(ctx, s.platform, &acct); err != nil {
 		return nil, err
@@ -308,89 +349,91 @@ func (s *StoreAndSync) saveAccountWriteBack(ctx context.Context, acct *LinkedAcc
 	return s.SaveAccount(ctx, acct)
 }
 
-// deleteKeysByPrefixDrained loops KVList/KVDelete until a page returns fewer
-// keys than the limit or a pass deletes zero keys (preventing infinite loops
-// when KVDelete fails on a full page) (X-f20a381d03 / X-74d2121d07).
+// Recheck for emptiness even when the host enforces a smaller page size.
 func (s *StoreAndSync) deleteKeysByPrefixDrained(ctx context.Context, prefix string) error {
-	const listLimit = 500
-	var firstErr error
-	for {
-		keys, err := s.platform.KVList(ctx, prefix, listLimit)
+	for pass := 0; pass < 100; pass++ {
+		var keys []string
+		var err error
+		if pager, ok := s.platform.(pageStore); ok {
+			keys, _, err = pager.KVPage(ctx, prefix, "", 100)
+		} else {
+			keys, err = s.platform.KVList(ctx, prefix, 500)
+		}
 		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			break
+			return err
 		}
-		deletedCount := 0
-		for _, k := range keys {
-			if err := s.platform.KVDelete(ctx, k); err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
-			}
-			deletedCount++
+		if len(keys) == 0 {
+			return nil
 		}
-		if deletedCount == 0 || len(keys) < listLimit {
-			break
+		for _, key := range keys {
+			if !strings.HasPrefix(key, prefix) {
+				return fmt.Errorf("invalid deletion prefix")
+			}
+			if err := s.platform.KVDelete(ctx, key); err != nil {
+				return err
+			}
 		}
 	}
-	return firstErr
+	return fmt.Errorf("cleanup pending")
 }
 
 func (s *StoreAndSync) DeleteAccount(ctx context.Context, mailboxID int64, id string) error {
-	acct, err := s.getAccountForMailbox(ctx, mailboxID, id)
+	if mailboxID <= 0 || id == "" || strings.Contains(id, ":") {
+		return fmt.Errorf("invalid account")
+	}
+	guard := purgeKey(mailboxID, id)
+	state, ok, err := s.platform.KVGet(ctx, guard)
 	if err != nil {
 		return err
 	}
-	if acct.MailboxID != mailboxID {
-		return fmt.Errorf("forbidden account access")
+	if ok && string(state) == "removed" {
+		return nil
 	}
-	if err := s.platform.KVDelete(ctx, secretAccountKVKey(id)); err != nil {
-		return err
-	}
-	// A legacy plaintext record left behind keeps the account half-alive:
-	// report the failure instead of claiming success (X-80e76e73d6).
-	if err := s.platform.KVDelete(ctx, accountKVKey(id)); err != nil {
-		return err
-	}
-	if err := s.removeAccountFromMailboxIndex(ctx, mailboxID, id); err != nil {
-		return err
-	}
-	_ = s.platform.KVDelete(ctx, foldersListKVKey(mailboxID, id))
-	for _, prefix := range []string{kvFolderCachePrefix, kvIndexPrefix, kvCursorPrefix, kvBodyPrefix, kvRawBodyPrefix} {
-		if err := s.deleteKeysByPrefixDrained(ctx, fmt.Sprintf("%s%d:%s:", prefix, mailboxID, id)); err != nil {
+	if !ok {
+		acct, err := s.getAccountForMailbox(ctx, mailboxID, id)
+		if err != nil {
+			return err
+		}
+		if acct.MailboxID != mailboxID || acct.ID != id {
+			return fmt.Errorf("forbidden account access")
+		}
+		if err = s.platform.KVPut(ctx, guard, []byte("removing"), 0); err != nil {
 			return err
 		}
 	}
-	return nil
+	return s.drainAccount(ctx, mailboxID, id)
 }
 
 func (s *StoreAndSync) scanAccountsForMailbox(ctx context.Context, mailboxID int64) ([]LinkedAccount, error) {
-	secretKeys, err := s.platform.KVList(ctx, secretAccountPrefix, 5000)
+	secretKeys, err := s.keys(ctx, secretAccountPrefix)
 	if err != nil {
 		return nil, err
 	}
-	legacyKeys, legacyErr := s.platform.KVList(ctx, kvAccountPrefix, 5000)
-	if legacyErr != nil && len(secretKeys) == 0 {
+	legacyKeys, legacyErr := s.keys(ctx, kvAccountPrefix)
+	if legacyErr != nil {
 		return nil, legacyErr
 	}
 	seen := make(map[string]struct{}, len(secretKeys)+len(legacyKeys))
 	var out []LinkedAccount
 	for _, k := range append(secretKeys, legacyKeys...) {
 		raw, ok, err := s.platform.KVGet(ctx, k)
-		if err != nil || !ok {
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			continue
 		}
 		var acct LinkedAccount
 		if err := json.Unmarshal(raw, &acct); err != nil {
-			continue
+			return nil, err
 		}
 		if _, exists := seen[acct.ID]; exists {
 			continue
 		}
 		seen[acct.ID] = struct{}{}
+		if err := s.ensureLive(ctx, purgeKey(acct.MailboxID, acct.ID)); err != nil {
+			continue
+		}
 		if mailboxID != 0 && acct.MailboxID != mailboxID {
 			continue
 		}
@@ -406,7 +449,7 @@ func (s *StoreAndSync) ListAccounts(ctx context.Context, mailboxID int64) ([]Lin
 	if mailboxID == 0 {
 		// The index exposes only mailbox IDs. Read credentials only after checking
 		// current access for that owner; a revoked owner's rows stay untouched.
-		keys, err := s.platform.KVList(ctx, kvMailboxAccountsPrefix, 5000)
+		keys, err := s.keys(ctx, kvMailboxAccountsPrefix)
 		if err != nil {
 			return nil, err
 		}
@@ -437,7 +480,9 @@ func (s *StoreAndSync) ListAccounts(ctx context.Context, mailboxID int64) ([]Lin
 		for _, acct := range out {
 			migratedIDs = append(migratedIDs, acct.ID)
 		}
-		_ = s.saveMailboxAccountIndex(ctx, mailboxID, migratedIDs)
+		if data, err := json.Marshal(migratedIDs); err == nil {
+			_ = s.publish(ctx, mailboxAccountsKVKey(mailboxID), data, "absent", "", 0)
+		}
 		return out, nil
 	}
 	var out []LinkedAccount
@@ -497,21 +542,16 @@ func (s *StoreAndSync) GetCachedBody(ctx context.Context, mailboxID int64, accou
 // index of the account. Unknown state (listing errors) fails closed.
 // Uses a single bounded KVList call because KVList has no pagination cursor.
 func (s *StoreAndSync) isMessageIndexed(ctx context.Context, mailboxID int64, accountID, nativeID string) bool {
-	const listLimit = 500
-	prefix := fmt.Sprintf("%s%d:%s:", kvIndexPrefix, mailboxID, accountID)
-	keys, err := s.platform.KVList(ctx, prefix, listLimit)
+	keys, err := s.indexKeys(ctx, fmt.Sprintf("%d:%s:", mailboxID, accountID))
 	if err != nil {
 		return false
 	}
 	for _, k := range keys {
-		raw, ok, getErr := s.platform.KVGet(ctx, k)
-		if getErr != nil || !ok {
+		idx, err := s.readIndexKey(ctx, k)
+		if err != nil {
 			continue
 		}
-		var msgs []MessageSummary
-		if json.Unmarshal(raw, &msgs) != nil {
-			continue
-		}
+		msgs := idx.messages
 		for _, m := range msgs {
 			if m.ProviderNativeID == nativeID {
 				return true
@@ -539,7 +579,7 @@ func (s *StoreAndSync) PutCachedBody(ctx context.Context, cfg PluginConfig, mail
 	if err != nil {
 		return
 	}
-	_ = s.platform.KVPut(ctx, bodyKVKey(mailboxID, accountID, nativeID), raw, ttl)
+	s.cache(ctx, mailboxID, accountID, bodyKVKey(mailboxID, accountID, nativeID), raw, ttl)
 }
 
 func (s *StoreAndSync) GetCachedRawBody(ctx context.Context, mailboxID int64, accountID, nativeID string) ([]byte, bool) {
@@ -562,7 +602,7 @@ func (s *StoreAndSync) PutCachedRawBody(ctx context.Context, cfg PluginConfig, m
 	if ttl <= 0 {
 		ttl = DefaultBodyCacheTTLSec
 	}
-	_ = s.platform.KVPut(ctx, rawBodyKVKey(mailboxID, accountID, nativeID), raw, ttl)
+	s.cache(ctx, mailboxID, accountID, rawBodyKVKey(mailboxID, accountID, nativeID), raw, ttl)
 }
 
 // effectiveBodyTTL resolves the configured body-cache TTL so flag updates
@@ -592,7 +632,7 @@ func (s *StoreAndSync) UpdateLocalReadState(ctx context.Context, cfg PluginConfi
 		if detail, ok := s.GetCachedBody(ctx, mailboxID, accountID, id); ok {
 			detail.Read = read
 			if raw, err := json.Marshal(detail); err == nil {
-				_ = s.platform.KVPut(ctx, bodyKVKey(mailboxID, accountID, id), raw, effectiveBodyTTL(cfg))
+				s.cache(ctx, mailboxID, accountID, bodyKVKey(mailboxID, accountID, id), raw, effectiveBodyTTL(cfg))
 			}
 		}
 	}
@@ -616,7 +656,7 @@ func (s *StoreAndSync) UpdateLocalStarredState(ctx context.Context, cfg PluginCo
 		if detail, ok := s.GetCachedBody(ctx, mailboxID, accountID, id); ok {
 			detail.Starred = starred
 			if raw, err := json.Marshal(detail); err == nil {
-				_ = s.platform.KVPut(ctx, bodyKVKey(mailboxID, accountID, id), raw, effectiveBodyTTL(cfg))
+				s.cache(ctx, mailboxID, accountID, bodyKVKey(mailboxID, accountID, id), raw, effectiveBodyTTL(cfg))
 			}
 		}
 	}
@@ -645,22 +685,17 @@ func (s *StoreAndSync) DeleteLocalIndexedMessages(ctx context.Context, mailboxID
 }
 
 func (s *StoreAndSync) mutateAccountIndexes(ctx context.Context, mailboxID int64, accountID string, fn func([]MessageSummary) []MessageSummary) {
-	keys, err := s.platform.KVList(ctx, fmt.Sprintf("%s%d:%s:", kvIndexPrefix, mailboxID, accountID), 100)
+	keys, err := s.indexKeys(ctx, fmt.Sprintf("%d:%s:", mailboxID, accountID))
 	if err != nil {
 		return
 	}
-	for _, k := range keys {
-		raw, ok, err := s.platform.KVGet(ctx, k)
-		if err != nil || !ok || len(raw) == 0 {
+	for _, key := range keys {
+		idx, err := s.readIndexKey(ctx, key)
+		if err != nil {
 			continue
 		}
-		var msgs []MessageSummary
-		if err := json.Unmarshal(raw, &msgs); err != nil {
-			continue
-		}
-		updated := fn(msgs)
-		if encoded, err := json.Marshal(updated); err == nil {
-			_ = s.platform.KVPut(ctx, k, encoded, 0)
+		if err = s.writeIndex(ctx, idx, fn(idx.messages), idx.head.Cursor, idx.head.Window, idx.head.Cap); err != nil {
+			s.platform.Log("warn", "index mutation failed", map[string]any{"error": err.Error()})
 		}
 	}
 }
@@ -702,61 +737,27 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 	keepIDs := make(map[string]struct{})
 
 	for _, folder := range folders {
-		var cur SyncCursorState
-		if rawCur, ok, err := s.platform.KVGet(ctx, cursorKVKey(acct.MailboxID, acct.ID, folder)); err == nil && ok {
-			_ = json.Unmarshal(rawCur, &cur)
+		idx, err := s.readIndex(ctx, acct.MailboxID, acct.ID, folder)
+		if err != nil {
+			s.recordSyncFailure(ctx, acct, err)
+			return totalSynced, err
 		}
-
-		var (
-			newMsgs    []MessageSummary
-			deletedID  []string
-			nextCur    SyncCursorState
-			fullResync bool
-			syncErr    error
-		)
-		switch acct.Provider {
-		case ProviderGmail:
-			gc := NewGmailClient(s.platform, "", acct.AccessToken)
-			var nextHist string
-			newMsgs, deletedID, nextHist, fullResync, syncErr = gc.SyncDelta(ctx, folder, cur.Cursor, 50, sinceUnix)
-			nextCur = SyncCursorState{Folder: folder, Cursor: nextHist, UpdatedUnix: s.platform.NowUnix()}
-		case ProviderMSGraph:
-			mc := NewMSGraphClient(s.platform, "", acct.AccessToken)
-			msFolder := folder
-			if strings.EqualFold(folder, "INBOX") {
-				msFolder = "Inbox"
-			}
-			var nextLink string
-			newMsgs, deletedID, nextLink, syncErr = mc.SyncDelta(ctx, msFolder, cur.Cursor, 50, sinceUnix)
-			nextCur = SyncCursorState{Folder: folder, Cursor: nextLink, UpdatedUnix: s.platform.NowUnix()}
-		case ProviderGenericIMAPSMTP:
-			ic := NewIMAPSMTPClient(s.platform, *acct)
-			var imapFullResync bool
-			newMsgs, nextCur, imapFullResync, syncErr = ic.SyncDelta(ctx, folder, cur, 50, sinceUnix)
-			fullResync = imapFullResync
-		default:
-			return 0, fmt.Errorf("unsupported provider %q", acct.Provider)
-		}
-
+		newMsgs, deletedID, nextCur, fullResync, syncErr := s.readChanges(ctx, acct, idx, maxIndexed, windowDays, sinceUnix)
 		if syncErr != nil {
-			s.recordSyncFailure(ctx, acct, syncErr)
+			if syncErr != errRebuildPending {
+				s.recordSyncFailure(ctx, acct, syncErr)
+			}
 			return totalSynced, syncErr
 		}
-
 		// Merge into indexed summaries in KV (replace on full resync).
 		var existing []MessageSummary
 		if !fullResync {
-			existing = s.loadIndexedMessages(ctx, acct.MailboxID, acct.ID, folder)
+			existing = idx.messages
 		}
-		byID := make(map[string]MessageSummary, len(existing)+len(newMsgs))
-		for _, m := range existing {
-			byID[m.ProviderNativeID] = m
-		}
-		for _, delID := range deletedID {
-			delete(byID, delID)
-		}
-		for _, m := range newMsgs {
-			byID[m.ProviderNativeID] = m
+		merged := mergeSummaries(existing, newMsgs, deletedID, maxIndexed)
+		if err = s.writeIndex(ctx, idx, merged, nextCur, windowDays, maxIndexed); err != nil {
+			s.recordSyncFailure(ctx, acct, err)
+			return totalSynced, err
 		}
 		// Provider-reported deletions must also drop cached bodies and raw
 		// RFC822 entries, not just index summaries (X-17fe585f0b).
@@ -765,25 +766,6 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 			_ = s.platform.KVDelete(ctx, rawBodyKVKey(acct.MailboxID, acct.ID, delID))
 		}
 
-		merged := make([]MessageSummary, 0, len(byID))
-		for _, m := range byID {
-			merged = append(merged, m)
-		}
-		sort.Slice(merged, func(i, j int) bool {
-			a, b := msgSortUnix(merged[i]), msgSortUnix(merged[j])
-			if a != b {
-				return a > b
-			}
-			return merged[i].ProviderNativeID < merged[j].ProviderNativeID
-		})
-		if len(merged) > maxIndexed {
-			merged = merged[:maxIndexed]
-		}
-
-		rawIdx, _ := json.Marshal(merged)
-		_ = s.platform.KVPut(ctx, indexKVKey(acct.MailboxID, acct.ID, folder), rawIdx, 0)
-		rawCur, _ := json.Marshal(nextCur)
-		_ = s.platform.KVPut(ctx, cursorKVKey(acct.MailboxID, acct.ID, folder), rawCur, 0)
 		for _, m := range merged {
 			keepIDs[m.ProviderNativeID] = struct{}{}
 		}
@@ -807,7 +789,9 @@ func (s *StoreAndSync) SyncAccount(ctx context.Context, cfg PluginConfig, acct *
 	acct.ConsecutiveFailures = 0
 	acct.NextRetryUnix = 0
 	// Sync write-back must not resurrect a deleted account (F-fd8aa0ec3c).
-	_ = s.saveAccountWriteBack(ctx, acct)
+	if err := s.saveAccountWriteBack(ctx, acct); err != nil {
+		return totalSynced, err
+	}
 	s.InvalidateAccountFolderCaches(ctx, acct.MailboxID, acct.ID, true)
 	return totalSynced, nil
 }
@@ -831,7 +815,7 @@ func (s *StoreAndSync) purgeStaleFolderCaches(ctx context.Context, mailboxID int
 	for _, prefix := range []string{kvBodyPrefix, kvRawBodyPrefix} {
 		accountPrefix := fmt.Sprintf("%s%d:%s:", prefix, mailboxID, accountID)
 		for pass := 0; pass < maxPasses; pass++ {
-			keys, err := s.platform.KVList(ctx, accountPrefix, listLimit)
+			keys, err := s.keys(ctx, accountPrefix)
 			if err != nil || len(keys) == 0 {
 				break
 			}
@@ -937,16 +921,11 @@ func (s *StoreAndSync) AccountUnreadCount(ctx context.Context, mailboxID int64, 
 }
 
 func (s *StoreAndSync) loadIndexedMessages(ctx context.Context, mailboxID int64, accountID, folder string) []MessageSummary {
-	raw, ok, err := s.platform.KVGet(ctx, indexKVKey(mailboxID, accountID, folder))
-	if err != nil || !ok || len(raw) == 0 {
+	idx, err := s.readIndex(ctx, mailboxID, accountID, folder)
+	if err != nil {
 		return nil
 	}
-	var out []MessageSummary
-	_ = json.Unmarshal(raw, &out)
-	for i := range out {
-		normalizeMessageSummary(&out[i])
-	}
-	return out
+	return idx.messages
 }
 
 func normalizeMessageSummary(m *MessageSummary) {
@@ -966,9 +945,9 @@ func normalizeMessageSummary(m *MessageSummary) {
 // tickIntervalSec mirrors manifest ticks[].interval ("5m"); tickJitterSec keeps
 // an account due when its previous sync landed slightly inside the window.
 const (
-	tickIntervalSec       = int64(300)
-	tickJitterSec         = int64(60)
-	sourceDeniedBackoff   = int64(6 * 3600)
+	tickIntervalSec     = int64(300)
+	tickJitterSec       = int64(60)
+	sourceDeniedBackoff = int64(6 * 3600)
 )
 
 func (s *StoreAndSync) mailboxSourceAccess(ctx context.Context, mailboxID int64) (allowed bool, denied bool) {
@@ -976,16 +955,22 @@ func (s *StoreAndSync) mailboxSourceAccess(ctx context.Context, mailboxID int64)
 		return false, true
 	}
 	resp, err := s.platform.HostAPICall(ctx, plugingo.HostAPICallRequest{Method: "GET", Path: fmt.Sprintf("/api/plugin/v1/mailboxes/%d/source-mail-access", mailboxID)})
-	if err != nil {
-		return false, false
-	}
-	if resp.Status == 204 {
+	if err == nil && resp.Status == 204 {
+		_ = s.platform.KVDelete(ctx, accessKey(mailboxID))
 		return true, false
 	}
-	if resp.Status == 403 || resp.Status == 404 {
-		return false, true
+	denied = err == nil && resp.Status == 403
+	delay := int64(300)
+	if denied {
+		delay = sourceDeniedBackoff
 	}
-	return false, false
+	if err := s.platform.KVPut(ctx, accessKey(mailboxID), []byte(strconv.FormatInt(s.platform.NowUnix()+delay, 10)), delay); err != nil {
+		s.platform.Log("warn", "source access backoff unavailable", nil)
+	}
+	if !denied {
+		s.platform.Log("warn", "source access temporarily unavailable", map[string]any{"status": resp.Status})
+	}
+	return false, denied
 }
 
 func (s *StoreAndSync) mailboxSourceEnabled(ctx context.Context, mailboxID int64) bool {
@@ -994,7 +979,10 @@ func (s *StoreAndSync) mailboxSourceEnabled(ctx context.Context, mailboxID int64
 }
 
 func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synced, failed, skipped int) {
-	accts, err := s.ListAccounts(ctx, 0)
+	if err := s.resumeRemovals(ctx); err != nil {
+		failed++
+	}
+	accts, err := s.tickAccounts(ctx)
 	if err != nil {
 		return 0, 1, 0
 	}
@@ -1008,11 +996,7 @@ func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synce
 	now := s.platform.NowUnix()
 	deadline := now + tickSoftBudgetSec
 	processed := 0
-	type accessResult struct {
-		allowed bool
-		denied  bool
-	}
-	accessCache := make(map[int64]accessResult)
+	accessCache := make(map[int64]bool)
 	// sync_interval_seconds is the minimum gap between automatic syncs of one
 	// account. The scheduler itself ticks every tickIntervalSec, so smaller
 	// values are no-ops; 0 (manual "sync now") disables throttling.
@@ -1045,20 +1029,18 @@ func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synce
 		}
 		access, cached := accessCache[accts[i].MailboxID]
 		if !cached {
-			allowed, denied := s.mailboxSourceAccess(ctx, accts[i].MailboxID)
-			access = accessResult{allowed: allowed, denied: denied}
+			access, _ = s.mailboxSourceAccess(ctx, accts[i].MailboxID)
 			accessCache[accts[i].MailboxID] = access
 		}
-		if !access.allowed {
-			if access.denied {
-				accts[i].NextRetryUnix = now + sourceDeniedBackoff
-				_ = s.saveAccountWriteBack(ctx, &accts[i])
-			}
+		if !access {
 			skipped++
 			continue
 		}
 		processed++
-		if _, err := s.SyncAccount(ctx, cfg, &accts[i]); err != nil {
+		if _, err := s.SyncAccount(ctx, cfg, &accts[i]); err == errRebuildPending {
+			skipped++
+			continue
+		} else if err != nil {
 			failed++
 			continue
 		}
@@ -1097,7 +1079,11 @@ func (s *StoreAndSync) UnifiedInbox(ctx context.Context, mailboxID int64, opts U
 		if opts.AccountID != "" && acct.ID != opts.AccountID {
 			continue
 		}
-		msgs := s.loadIndexedMessages(ctx, acct.MailboxID, acct.ID, folder)
+		idx, err := s.readIndex(ctx, acct.MailboxID, acct.ID, folder)
+		if err != nil {
+			return nil, err
+		}
+		msgs := idx.messages
 		for _, m := range msgs {
 			if opts.UnreadOnly && m.Read {
 				continue
