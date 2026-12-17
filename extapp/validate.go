@@ -39,8 +39,10 @@ const (
 )
 
 var (
-	accountIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	hostLabelRE = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$`)
+	legacyAccountIDRE = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	bodyDigestRE      = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	accountIDRE       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	hostLabelRE       = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$`)
 
 	secretKVRE = regexp.MustCompile(`(?i)("(?:access_token|refresh_token|client_secret|password|id_token|api[_-]?key)"\s*:\s*")[^"]*(")`)
 	secretQSRE = regexp.MustCompile(`(?i)\b(access_token|refresh_token|client_secret|password|code|api[_-]?key)=[^&\s"']+`)

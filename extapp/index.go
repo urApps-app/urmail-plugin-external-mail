@@ -221,7 +221,7 @@ func (s *StoreAndSync) readIndexKey(ctx context.Context, key string) (folderInde
 		return folderIndex{}, errors.New("invalid index key")
 	}
 	mb, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil || mb <= 0 || fields[1] == "" || fields[2] == "" {
+	if err != nil || mb <= 0 || strconv.FormatInt(mb, 10) != fields[0] || !validAccountID(fields[1]) || fields[2] == "" {
 		return folderIndex{}, errors.New("invalid index key")
 	}
 	return s.readIndex(ctx, mb, fields[1], fields[2])

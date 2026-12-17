@@ -58,8 +58,8 @@ func TestOnConfigChangedBoundedSinglePass(t *testing.T) {
 
 	// Seed more keys than the per-prefix list limit for body, raw body, and index.
 	for i := 0; i < 250; i++ {
-		_ = plat.mockPlatform.KVPut(ctx, fmt.Sprintf("%s1:acct1:msg-%03d", kvBodyPrefix, i), []byte(`{"provider_native_id":"x"}`), 0)
-		_ = plat.mockPlatform.KVPut(ctx, fmt.Sprintf("%s1:acct1:msg-%03d", kvRawBodyPrefix, i), []byte("raw"), 0)
+		_ = plat.mockPlatform.KVPut(ctx, bodyKVKey(1, "acct1", fmt.Sprintf("msg-%03d", i)), []byte(`{"provider_native_id":"x"}`), 0)
+		_ = plat.mockPlatform.KVPut(ctx, rawBodyKVKey(1, "acct1", fmt.Sprintf("msg-%03d", i)), []byte("raw"), 0)
 		msgs := make([]MessageSummary, 60)
 		for j := range msgs {
 			msgs[j] = MessageSummary{ProviderNativeID: fmt.Sprintf("m-%d-%d", i, j)}

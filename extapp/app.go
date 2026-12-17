@@ -46,6 +46,11 @@ func denySafeConfig() PluginConfig {
 }
 
 func (p *WASMPlugin) loadConfig(ctx context.Context) PluginConfig {
+	cfg, _ := p.readConfig(ctx)
+	return cfg
+}
+
+func (p *WASMPlugin) readConfig(ctx context.Context) (PluginConfig, bool) {
 	resp, err := p.platform.HostAPICall(ctx, plugingo.HostAPICallRequest{
 		Method: http.MethodGet,
 		Path:   "/api/plugin/v1/self/config",
@@ -53,19 +58,19 @@ func (p *WASMPlugin) loadConfig(ctx context.Context) PluginConfig {
 	if err != nil || resp.Status < 200 || resp.Status >= 300 {
 		// Fail closed: without a readable admin config, binding is disabled
 		// (X-8133ce28b1).
-		return denySafeConfig()
+		return denySafeConfig(), false
 	}
 	raw, err := decodeB64(resp.BodyB64)
 	if err != nil {
-		return denySafeConfig()
+		return denySafeConfig(), false
 	}
 	var wrap struct {
-		Config PluginConfig `json:"config"`
+		Config *PluginConfig `json:"config"`
 	}
-	if err := json.Unmarshal(raw, &wrap); err != nil {
-		return denySafeConfig()
+	if err := json.Unmarshal(raw, &wrap); err != nil || wrap.Config == nil {
+		return denySafeConfig(), false
 	}
-	return wrap.Config
+	return *wrap.Config, true
 }
 
 // HandleHTTP dispatches incoming /_internal/call/external-mail HTTP requests.
@@ -812,6 +817,9 @@ func (p *WASMPlugin) OnTick(ctx context.Context, req plugingo.TickRequest) (resp
 		}
 	}()
 	if req.TickName == "sync_external_mail" {
+		// A provider call may consume the remainder of the tick. Give
+		// retention a small slice first, but never gate sync on its result.
+		retentionErr := p.applyRetention(ctx, true)
 		cfg := p.loadConfig(ctx)
 		synced, failed, skipped := p.sync.RunTickSync(ctx, cfg)
 		p.platform.Log("info", "external mail tick sync finished", map[string]any{
@@ -819,6 +827,10 @@ func (p *WASMPlugin) OnTick(ctx context.Context, req plugingo.TickRequest) (resp
 			"failed":  failed,
 			"skipped": skipped,
 		})
+		if retentionErr != nil {
+			p.platform.Log("error", "external mail retention failed", map[string]any{"error": safeErr(retentionErr)})
+			return plugingo.TickResponse{Error: safeErr(retentionErr)}
+		}
 	}
 	return plugingo.TickResponse{OK: true}
 }
@@ -1057,53 +1069,12 @@ func decodeReqJSON(bodyB64 string, dst any) error {
 	return nil
 }
 
-// OnConfigChanged reapplies the retention policy to already-cached state so
-// a reduced body TTL or index cap takes effect immediately instead of
-// waiting for natural expiry (X-24d0650a27).
+// OnConfigChanged starts a retention pass immediately. The sync tick
+// resumes incomplete work even if this invocation is terminated by the host.
 func (p *WASMPlugin) OnConfigChanged(ctx context.Context) plugingo.StatusResponse {
-	cfg := p.loadConfig(ctx)
-	ttl := effectiveBodyTTL(cfg)
-	maxIndexed := cfg.EffectiveMaxIndexedMessagesPerFolder()
-	failed := func(err error) plugingo.StatusResponse { return plugingo.StatusResponse{Error: safeErr(err)} }
-	for _, prefix := range []string{kvBodyPrefix, kvRawBodyPrefix} {
-		keys, err := p.sync.keys(ctx, prefix)
-		if err != nil {
-			return failed(err)
-		}
-		for _, k := range keys {
-			raw, found, err := p.platform.KVGet(ctx, k)
-			if err != nil {
-				return failed(err)
-			}
-			if found {
-				parts := strings.SplitN(k, ":", 4)
-				if len(parts) != 4 {
-					return failed(errors.New("invalid cache key"))
-				}
-				mb, e := strconv.ParseInt(parts[1], 10, 64)
-				if e != nil {
-					return failed(e)
-				}
-				if err = p.sync.publish(ctx, k, raw, plugingo.KVDigest(raw, true), purgeKey(mb, parts[2]), ttl); err != nil {
-					return failed(err)
-				}
-			}
-		}
-	}
-	keys, err := p.sync.indexKeys(ctx, "")
-	if err != nil {
-		return failed(err)
-	}
-	for _, key := range keys {
-		idx, err := p.sync.readIndexKey(ctx, key)
-		if err != nil {
-			return failed(err)
-		}
-		if len(idx.messages) > maxIndexed {
-			if err = p.sync.writeIndex(ctx, idx, idx.messages[:maxIndexed], idx.head.Cursor, idx.head.Window, maxIndexed); err != nil {
-				return failed(err)
-			}
-		}
+	if err := p.applyRetention(ctx, false); err != nil {
+		p.platform.Log("error", "external mail retention failed", map[string]any{"error": safeErr(err)})
+		return plugingo.StatusResponse{Error: safeErr(err)}
 	}
 	return plugingo.StatusResponse{OK: true}
 }

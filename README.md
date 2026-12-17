@@ -2,9 +2,13 @@
 
 Official urMail WASM plugin (`.urplug`) for connecting and synchronizing external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, unified inbox aggregation, and MCP tool exposure.
 
-Current version: **4.3.0**
+Current version: **4.3.1**
 
-Version 4.3.0 requires paged KV and conditional publication from urMail 2.12.0. Each committed folder manifest binds checksummed blocks to a provider position. Initial synchronization rebuilds the configured window in bounded read-only batches. Legacy snapshots remain available for rollback. Pause automatic processing by disabling the account. After an older writer has run, rebuild before reusing its cursor.
+Version 4.3.1 requires paged KV and conditional publication from urMail 2.12.0. Each committed folder manifest binds checksummed blocks to a provider position. Initial synchronization rebuilds the configured window in bounded read-only batches. Legacy snapshots remain available for rollback. Pause automatic processing by disabling the account. After an older writer has run, rebuild before reusing its cursor.
+
+Before 1.3.2, cache keys used an account ID without a mailbox ID. Version 4.3.1 skips those body, raw message and index keys during configuration refresh without reading their values, extending their TTL or associating them with a mailbox. Scoped indexes can still be trimmed, including folders containing colons. A missing account match alone does not establish that data can be deleted. An explicit full data purge on uninstall still removes all plugin data.
+
+Configuration refresh starts retention maintenance with at most one scoped value. Each scheduled sync then resumes up to ten values before ordinary mailbox synchronization, subject to a soft time budget. A durable checkpoint records the last completed key. Interrupted workers relinquish their lease within 65 seconds. Changing only the index cap does not restart body expiration. Retries use the remaining time from the same policy start, with a one-second minimum for overdue values. Reloading a completed policy does not renew the cache. The host does not expose previous expiry timestamps, so applying a new body TTL can change an earlier deadline.
 
 Account removal fences sync writes and resumes cache cleanup during ticks. Denied source access is rechecked after six hours or on manual synchronization. A temporary outage uses a shorter delay.
 
