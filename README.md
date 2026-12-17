@@ -2,7 +2,7 @@
 
 Official urMail WASM plugin (`.urplug`) for connecting and synchronizing external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, unified inbox aggregation, and MCP tool exposure.
 
-Current version: **4.2.1**
+Current version: **4.2.2**
 
 ## Contract
 

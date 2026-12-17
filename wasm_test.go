@@ -178,8 +178,8 @@ func TestManifestValid(t *testing.T) {
 	if !semverRE.MatchString(manifest.Version) {
 		t.Errorf("manifest.version = %q, want MAJOR.MINOR.PATCH", manifest.Version)
 	}
-	if manifest.Version != "4.2.1" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "4.2.1")
+	if manifest.Version != "4.2.2" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "4.2.2")
 	}
 	if manifest.Compatibility.UIContract == nil || *manifest.Compatibility.UIContract != 2 {
 		t.Errorf("compatibility.ui_contract = %v, want 2", manifest.Compatibility.UIContract)

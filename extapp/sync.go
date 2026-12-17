@@ -966,16 +966,31 @@ func normalizeMessageSummary(m *MessageSummary) {
 // tickIntervalSec mirrors manifest ticks[].interval ("5m"); tickJitterSec keeps
 // an account due when its previous sync landed slightly inside the window.
 const (
-	tickIntervalSec = int64(300)
-	tickJitterSec   = int64(60)
+	tickIntervalSec       = int64(300)
+	tickJitterSec         = int64(60)
+	sourceDeniedBackoff   = int64(6 * 3600)
 )
 
-func (s *StoreAndSync) mailboxSourceEnabled(ctx context.Context, mailboxID int64) bool {
+func (s *StoreAndSync) mailboxSourceAccess(ctx context.Context, mailboxID int64) (allowed bool, denied bool) {
 	if mailboxID <= 0 {
-		return false
+		return false, true
 	}
 	resp, err := s.platform.HostAPICall(ctx, plugingo.HostAPICallRequest{Method: "GET", Path: fmt.Sprintf("/api/plugin/v1/mailboxes/%d/source-mail-access", mailboxID)})
-	return err == nil && resp.Status == 204
+	if err != nil {
+		return false, false
+	}
+	if resp.Status == 204 {
+		return true, false
+	}
+	if resp.Status == 403 || resp.Status == 404 {
+		return false, true
+	}
+	return false, false
+}
+
+func (s *StoreAndSync) mailboxSourceEnabled(ctx context.Context, mailboxID int64) bool {
+	allowed, _ := s.mailboxSourceAccess(ctx, mailboxID)
+	return allowed
 }
 
 func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synced, failed, skipped int) {
@@ -993,6 +1008,11 @@ func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synce
 	now := s.platform.NowUnix()
 	deadline := now + tickSoftBudgetSec
 	processed := 0
+	type accessResult struct {
+		allowed bool
+		denied  bool
+	}
+	accessCache := make(map[int64]accessResult)
 	// sync_interval_seconds is the minimum gap between automatic syncs of one
 	// account. The scheduler itself ticks every tickIntervalSec, so smaller
 	// values are no-ops; 0 (manual "sync now") disables throttling.
@@ -1023,7 +1043,17 @@ func (s *StoreAndSync) RunTickSync(ctx context.Context, cfg PluginConfig) (synce
 			skipped++
 			continue
 		}
-		if !s.mailboxSourceEnabled(ctx, accts[i].MailboxID) {
+		access, cached := accessCache[accts[i].MailboxID]
+		if !cached {
+			allowed, denied := s.mailboxSourceAccess(ctx, accts[i].MailboxID)
+			access = accessResult{allowed: allowed, denied: denied}
+			accessCache[accts[i].MailboxID] = access
+		}
+		if !access.allowed {
+			if access.denied {
+				accts[i].NextRetryUnix = now + sourceDeniedBackoff
+				_ = s.saveAccountWriteBack(ctx, &accts[i])
+			}
 			skipped++
 			continue
 		}
