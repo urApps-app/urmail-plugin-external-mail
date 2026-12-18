@@ -14,9 +14,13 @@ permissions:
   contents: read
 
 env:
-  # Immutable urmail core commit used to build urmailctl (v2.13.0). Never use a
+  # Immutable urmail core commit used to build urmailctl (v2.15.0). Never use a
   # mutable tag or branch here; update the full SHA deliberately after review.
-  URMAILCTL_REF: b4b45cd703024cffa3e925ef343fabe1a74ab2d5
+  URMAILCTL_REF: dca800353d96f6d0269975386d14ccb2823846b2
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -88,24 +92,50 @@ jobs:
           cache: false
 
       - name: Build urmailctl
-        run: (cd .urmail-src && go build -o "${RUNNER_TEMP}/urmailctl" ./cmd/urmailctl)
+        run: (cd .urmail-src && go build -o "${RUNNER_TEMP}/urmailctl" ./cmd/urmailctl && go build -o "${RUNNER_TEMP}/catalog-receipt" ./scripts/catalog-receipt)
+
+      - name: Check for an immutable published package
+        id: asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jq -e --arg version "${GITHUB_REF_NAME#v}" '
+            .version == $version and (.requires_manual_action | type == "boolean") and
+            ([.release_notes["zh-CN"], .release_notes.en] | all(
+              [.summary, .upgrade_steps] | all(type == "string" and test("\\S"))))' catalog-release.json
+          code="$(curl -sS -o "$RUNNER_TEMP/release.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")"
+          case "$code" in
+            404) echo "reuse=false" >> "$GITHUB_OUTPUT" ;;
+            200)
+              jq -e '[.assets[] | select(.name=="external-mail.urplug" and .state=="uploaded")] | length==1' "$RUNNER_TEMP/release.json"
+              echo "reuse=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo "::error::Release lookup failed ($code)"; exit 1 ;;
+          esac
 
       - name: Set up Go
+        if: steps.asset.outputs.reuse != 'true'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
 
       - name: Vet WASM
+        if: steps.asset.outputs.reuse != 'true'
         run: GOOS=wasip1 GOARCH=wasm go vet ./...
 
       - name: Build WASM
+        if: steps.asset.outputs.reuse != 'true'
         run: make build
 
       - name: Run tests
+        if: steps.asset.outputs.reuse != 'true'
         run: go test -count=1 -race -v ./...
 
       - name: Pack and sign .urplug
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && steps.asset.outputs.reuse != 'true'
         env:
           URMAIL_OFFICIAL_SIGNING_KEY: ${{ secrets.URMAIL_OFFICIAL_SIGNING_KEY }}
         run: |
@@ -123,35 +153,16 @@ jobs:
           make pack URMAILCTL="${RUNNER_TEMP}/urmailctl" SIGNING_KEY="${KEY_FILE}"
 
       - name: Upload Release Asset
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && steps.asset.outputs.reuse != 'true'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: dist/external-mail.urplug
           fail_on_unmatched_files: true
+          overwrite_files: false
 
-      # The dispatch payload carries ONLY repo/tag/asset. The catalog workflow
-      # validates every field against strict allow-lists and derives the kind itself.
-      - name: Notify urmail-catalog
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Register and verify the original signed release in both catalogs
         env:
           CATALOG_DISPATCH_TOKEN: ${{ secrets.CATALOG_DISPATCH_TOKEN }}
-          RELEASE_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_ASSET: external-mail.urplug
-        run: |
-          set -euo pipefail
-          if [ -z "${CATALOG_DISPATCH_TOKEN}" ]; then
-            echo "CATALOG_DISPATCH_TOKEN is not set; skipping catalog dispatch"
-            exit 0
-          fi
-          PAYLOAD="$(jq -cn \
-            --arg repo "${RELEASE_REPO}" \
-            --arg tag "${RELEASE_TAG}" \
-            --arg asset "${RELEASE_ASSET}" \
-            '{event_type: "extension-released", client_payload: {repo: $repo, tag: $tag, asset: $asset}}')"
-          curl -fsSL -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${CATALOG_DISPATCH_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            https://api.github.com/repos/urApps-app/urmail-catalog/dispatches \
-            -d "${PAYLOAD}"
+        working-directory: .urmail-src
+        run: bash scripts/register-catalog-release.sh

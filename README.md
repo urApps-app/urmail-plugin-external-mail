@@ -1,8 +1,10 @@
 # urMail External Mail Sync Plugin (`external-mail`)
 
+Version 4.3.3 · Verify both signed catalog formats and publish bilingual release notes. Existing mailbox settings and sync cursors are unchanged. No manual upgrade steps are required.
+
 Official urMail WASM plugin (`.urplug`) for connecting and synchronizing external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, unified inbox aggregation, and MCP tool exposure.
 
-Current version: **4.3.2**
+Current version: **4.3.3**
 
 Version 4.3.2 updates compatibility metadata for urMail 2.13.0. Administrator settings are still read through `GET /api/plugin/v1/self/config`. Configuration writes remain in the host console, which now checks the version of the loaded configuration. Existing provider cursors and account settings keep their format.
 
