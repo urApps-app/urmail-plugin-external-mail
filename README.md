@@ -2,7 +2,9 @@
 
 Official urMail WASM plugin (`.urplug`) for connecting and synchronizing external mailboxes via Gmail API, Microsoft Graph API, and generic IMAP/SMTP with BYO OAuth, periodic incremental sync, unified inbox aggregation, and MCP tool exposure.
 
-Current version: **4.3.1**
+Current version: **4.3.2**
+
+Version 4.3.2 updates compatibility metadata for urMail 2.13.0. Administrator settings are still read through `GET /api/plugin/v1/self/config`. Configuration writes remain in the host console, which now checks the version of the loaded configuration. Existing provider cursors and account settings keep their format.
 
 Version 4.3.1 requires paged KV and conditional publication from urMail 2.12.0. Each committed folder manifest binds checksummed blocks to a provider position. Initial synchronization rebuilds the configured window in bounded read-only batches. Legacy snapshots remain available for rollback. Pause automatic processing by disabling the account. After an older writer has run, rebuild before reusing its cursor.
 
@@ -18,7 +20,7 @@ Account removal fences sync writes and resumes cache cleanup during ticks. Denie
 | --- | --- |
 | `compatibility.host_abi` | `^3.1.0` |
 | `compatibility.urmail_version` | `>=2.12.0 <3.0.0` |
-| `compatibility.tested_up_to` | `2.12.0` |
+| `compatibility.tested_up_to` | `2.13.0` |
 | `compatibility.ui_contract` | `2` |
 | Host capabilities | `core:api@1`, `core:kv@1`, `net:http@1`, `net:imap_smtp@1` |
 | Outbound hosts (`allowed_hosts`) | `*` — IMAP/SMTP hosts are user supplied, so the admin must approve the effective hosts; Gmail/Graph traffic only targets `gmail.googleapis.com`, `oauth2.googleapis.com`, `graph.microsoft.com`, `login.microsoftonline.com` |

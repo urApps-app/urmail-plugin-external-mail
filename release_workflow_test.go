@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const expectedUrmailCTLRef = "c75b62c4ee2dc17b95e240a6e8337b4599ddeb5c"
+const expectedUrmailCTLRef = "fdd812f3eaad4859d1f6c7b5a8ace4545fef4ea7"
 
 func readReleaseWorkflow(t *testing.T) string {
 	t.Helper()
@@ -77,7 +77,7 @@ func TestReleaseWorkflowPinsUrmailCTLToImmutableCommit(t *testing.T) {
 		t.Fatal("URMAILCTL_REF is not set")
 	}
 	if m[1] != expectedUrmailCTLRef {
-		t.Fatalf("URMAILCTL_REF = %q, want immutable commit %q (v2.12.0)", m[1], expectedUrmailCTLRef)
+		t.Fatalf("URMAILCTL_REF = %q, want immutable commit %q (v2.13.0)", m[1], expectedUrmailCTLRef)
 	}
 	if !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(m[1]) {
 		t.Fatalf("URMAILCTL_REF must be a full commit SHA, got %q", m[1])

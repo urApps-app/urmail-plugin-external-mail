@@ -178,8 +178,8 @@ func TestManifestValid(t *testing.T) {
 	if !semverRE.MatchString(manifest.Version) {
 		t.Errorf("manifest.version = %q, want MAJOR.MINOR.PATCH", manifest.Version)
 	}
-	if manifest.Version != "4.3.1" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "4.3.1")
+	if manifest.Version != "4.3.2" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "4.3.2")
 	}
 	if manifest.Compatibility.UIContract == nil || *manifest.Compatibility.UIContract != 2 {
 		t.Errorf("compatibility.ui_contract = %v, want 2", manifest.Compatibility.UIContract)
@@ -193,8 +193,8 @@ func TestManifestValid(t *testing.T) {
 	if manifest.Compatibility.CoreSDK != "^3.0.0" {
 		t.Errorf("compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
 	}
-	if manifest.Compatibility.TestedUpTo != "2.12.0" {
-		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.12.0")
+	if manifest.Compatibility.TestedUpTo != "2.13.0" {
+		t.Errorf("compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.13.0")
 	}
 	if len(manifest.Hooks)+len(manifest.BackendHooks)+len(manifest.Routes)+len(manifest.Events) != 0 {
 		t.Errorf("external-mail declares no hooks/routes/events; declarations must match behaviour")
