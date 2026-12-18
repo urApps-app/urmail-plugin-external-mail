@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const expectedUrmailCTLRef = "d75429201ce4577fe543ee648a9fed4ea7f71bfd"
+const expectedUrmailCTLRef = "3ed2dd69e26556774aa1737353943b6522ea0cd1"
 
 func readReleaseWorkflow(t *testing.T) string {
 	t.Helper()
